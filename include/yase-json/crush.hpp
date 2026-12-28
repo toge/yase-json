@@ -20,7 +20,7 @@ namespace yase_json {
 
 namespace detail {
 
-auto constexpr JSON_CRUSH_DELIMITER = char16_t{u'\x0001'};
+inline constexpr auto JSON_CRUSH_DELIMITER = char16_t{u'\x0001'};
 
 struct JSCrushResult {
   std::u16string crushed;
@@ -33,15 +33,15 @@ struct OrderedCandidate {
   int64_t encoded_length = 0;
 };
 
-auto constexpr is_high_surrogate = [](char16_t const value) noexcept {
+inline constexpr auto is_high_surrogate = [](char16_t const value) noexcept {
   return value >= 0xD800 && value <= 0xDBFF;
 };
 
-auto constexpr is_low_surrogate = [](char16_t const value) noexcept {
+inline constexpr auto is_low_surrogate = [](char16_t const value) noexcept {
   return value >= 0xDC00 && value <= 0xDFFF;
 };
 
-auto constexpr is_uri_unescaped = [](char32_t const value) noexcept {
+inline constexpr auto is_uri_unescaped = [](char32_t const value) noexcept {
   return (value >= U'0' && value <= U'9') ||
          (value >= U'A' && value <= U'Z') ||
          (value >= U'a' && value <= U'z') ||
@@ -50,14 +50,14 @@ auto constexpr is_uri_unescaped = [](char32_t const value) noexcept {
          value == U')';
 };
 
-auto constexpr utf8_length = [](char32_t const value) noexcept -> int64_t {
+inline constexpr auto utf8_length = [](char32_t const value) noexcept -> int64_t {
   if (value <= 0x7F) return 1;
   if (value <= 0x7FF) return 2;
   if (value <= 0xFFFF) return 3;
   return 4;
 };
 
-auto const append_utf16 = [](std::u16string& output, char32_t const value) {
+inline constexpr auto append_utf16 = [](std::u16string& output, char32_t const value) {
   if (value <= 0xFFFF) {
     output.push_back(static_cast<char16_t>(value));
   } else {
@@ -67,7 +67,7 @@ auto const append_utf16 = [](std::u16string& output, char32_t const value) {
   }
 };
 
-auto const append_utf8 = [](std::string& output, char32_t const value) {
+inline constexpr auto append_utf8 = [](std::string& output, char32_t const value) {
   if (value <= 0x7F) {
     output.push_back(static_cast<char>(value));
   } else if (value <= 0x7FF) {
@@ -85,7 +85,7 @@ auto const append_utf8 = [](std::string& output, char32_t const value) {
   }
 };
 
-auto const decode_utf8_code_point = [](std::string_view const input, size_t& index) -> result<char32_t> {
+inline constexpr auto decode_utf8_code_point = [](std::string_view const input, size_t& index) -> result<char32_t> {
   auto const lead = static_cast<unsigned char>(input[index]);
   if (lead <= 0x7F) {
     ++index;
@@ -102,27 +102,27 @@ auto const decode_utf8_code_point = [](std::string_view const input, size_t& ind
     return byte;
   };
   if ((lead & 0xE0) == 0xC0) {
-    auto const b1 = read_continuation(1);
+    auto b1 = read_continuation(1);
     if (!b1) return std::unexpected(std::move(b1).error());
     auto const v = static_cast<char32_t>(((lead & 0x1F) << 6) | (*b1 & 0x3F));
     if (v < 0x80) return err("Invalid UTF-8");
     index += 2; return v;
   }
   if ((lead & 0xF0) == 0xE0) {
-    auto const b1 = read_continuation(1);
+    auto b1 = read_continuation(1);
     if (!b1) return std::unexpected(std::move(b1).error());
-    auto const b2 = read_continuation(2);
+    auto b2 = read_continuation(2);
     if (!b2) return std::unexpected(std::move(b2).error());
     auto const v = static_cast<char32_t>(((lead & 0x0F) << 12) | ((*b1 & 0x3F) << 6) | (*b2 & 0x3F));
     if (v < 0x800 || (v >= 0xD800 && v <= 0xDFFF)) return err("Invalid UTF-8");
     index += 3; return v;
   }
   if ((lead & 0xF8) == 0xF0) {
-    auto const b1 = read_continuation(1);
+    auto b1 = read_continuation(1);
     if (!b1) return std::unexpected(std::move(b1).error());
-    auto const b2 = read_continuation(2);
+    auto b2 = read_continuation(2);
     if (!b2) return std::unexpected(std::move(b2).error());
-    auto const b3 = read_continuation(3);
+    auto b3 = read_continuation(3);
     if (!b3) return std::unexpected(std::move(b3).error());
     auto const v = static_cast<char32_t>(((lead & 0x07) << 18) | ((*b1 & 0x3F) << 12) | ((*b2 & 0x3F) << 6) | (*b3 & 0x3F));
     if (v < 0x10000 || v > 0x10FFFF) return err("Invalid UTF-8");
@@ -131,7 +131,7 @@ auto const decode_utf8_code_point = [](std::string_view const input, size_t& ind
   return err("Invalid UTF-8");
 };
 
-auto const utf8_to_utf16 = [](std::string_view const input) -> result<std::u16string> {
+inline constexpr auto utf8_to_utf16 = [](std::string_view const input) -> result<std::u16string> {
   auto output = std::u16string{};
   output.reserve(input.size());
   size_t index = 0;
@@ -145,7 +145,7 @@ auto const utf8_to_utf16 = [](std::string_view const input) -> result<std::u16st
   return output;
 };
 
-auto const utf16_to_utf8 = [](std::u16string_view const input) -> result<std::string> {
+inline constexpr auto utf16_to_utf8 = [](std::u16string_view const input) -> result<std::string> {
   auto output = std::string{};
   output.reserve(input.size());
   for (size_t i = 0; i < input.size(); ++i) {
@@ -163,7 +163,7 @@ auto const utf16_to_utf8 = [](std::u16string_view const input) -> result<std::st
   return output;
 };
 
-auto const encoded_uri_length = [](std::u16string_view const input) noexcept -> int64_t {
+inline constexpr auto encoded_uri_length = [](std::u16string_view const input) noexcept -> int64_t {
   int64_t length = 0;
   for (size_t i = 0; i < input.size(); ++i) {
     char32_t cp = input[i];
@@ -179,7 +179,7 @@ auto const encoded_uri_length = [](std::u16string_view const input) noexcept -> 
   return length;
 };
 
-auto constexpr has_unmatched_surrogate = [](std::u16string_view const input) noexcept {
+inline constexpr auto has_unmatched_surrogate = [](std::u16string_view const input) noexcept {
   if (input.empty()) return false;
   return is_low_surrogate(input.front()) || is_high_surrogate(input.back());
 };
@@ -266,7 +266,7 @@ auto swap_internal(std::basic_string_view<CharT> const input,
   return output;
 }
 
-auto const json_crush_swap = [](std::u16string_view const input, bool const forward = true) {
+inline constexpr auto json_crush_swap = [](std::u16string_view const input, bool const forward = true) {
   auto string = std::u16string{input};
   auto const groups = std::array{
     std::pair{std::u16string_view{u"\""}, std::u16string_view{u"'"}},
@@ -312,7 +312,7 @@ private:
   std::vector<uint64_t> powers_;
 };
 
-auto constexpr greedy_non_overlapping_count = [](std::vector<size_t> const& positions, size_t const length) noexcept {
+inline constexpr auto greedy_non_overlapping_count = [](std::vector<size_t> const& positions, size_t const length) noexcept {
   int64_t count = 0; size_t next_allowed = 0; bool first = true;
   for (auto const pos : positions) {
     if (first || pos >= next_allowed) {
@@ -502,13 +502,13 @@ auto run_greedy_loop(std::u16string string, int64_t const max_len, OnReplacement
   return {std::move(string), std::move(split_string)};
 }
 
-auto const js_crush_utf16 = [](std::u16string string, int64_t const max_len = 50) {
+inline constexpr auto js_crush_utf16 = [](std::u16string string, int64_t const max_len = 50) {
   return run_greedy_loop(std::move(string), max_len, [](std::u16string const&, char16_t) {});
 };
 
 } // namespace detail
 
-inline auto try_crush(std::string_view input) -> detail::result<std::string> {
+[[nodiscard]] inline auto try_crush(std::string_view input) -> Result<std::string> {
   auto string_result = detail::utf8_to_utf16(input);
   if (!string_result) {
     return std::unexpected(std::move(string_result).error());
@@ -523,7 +523,7 @@ inline auto try_crush(std::string_view input) -> detail::result<std::string> {
   return detail::utf16_to_utf8(output);
 }
 
-inline auto try_uncrush(std::string_view input) -> detail::result<std::string> {
+[[nodiscard]] inline auto try_uncrush(std::string_view input) -> Result<std::string> {
   auto string_result = detail::utf8_to_utf16(input);
   if (!string_result) {
     return std::unexpected(std::move(string_result).error());

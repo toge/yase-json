@@ -30,14 +30,14 @@ public:
    * @param json_str 圧縮対象の JSON 文字列
    * @return try_uncrush() → try_decompress() で復元可能な文字列
    */
-  auto try_compress_crush(std::string_view json_str) -> detail::result<std::string>;
+  [[nodiscard]] auto try_compress_crush(std::string_view json_str) -> Result<std::string>;
 
   /**
    * @brief compress_crush の逆変換
    * @param crushed compress_crush() の出力
    * @return 元の JSON と意味的に等価な JSON 文字列
    */
-  auto try_uncrush_decompress(std::string_view crushed) -> detail::result<std::string>;
+  [[nodiscard]] auto try_uncrush_decompress(std::string_view crushed) -> Result<std::string>;
 
   /**
    * @brief 圧縮対象のフィールドを設定する
@@ -78,8 +78,8 @@ public:
 
 // --- FastCompressCrusher 実装 ---
 
-inline auto FastCompressCrusher::try_compress_crush(std::string_view json_str) -> detail::result<std::string> {
-  auto const compressed_result = fast_compressor_.try_compress(json_str);
+inline auto FastCompressCrusher::try_compress_crush(std::string_view json_str) -> Result<std::string> {
+  auto compressed_result = fast_compressor_.try_compress(json_str);
   if (!compressed_result) {
     return std::unexpected(std::move(compressed_result).error());
   }
@@ -113,8 +113,8 @@ inline auto FastCompressCrusher::try_compress_crush(std::string_view json_str) -
   return fast_crusher_.try_crush(compressed);
 }
 
-inline auto FastCompressCrusher::try_uncrush_decompress(std::string_view crushed) -> detail::result<std::string> {
-  auto const uncrushed_result = yase_json::try_uncrush(crushed);
+inline auto FastCompressCrusher::try_uncrush_decompress(std::string_view crushed) -> Result<std::string> {
+  auto uncrushed_result = yase_json::try_uncrush(crushed);
   if (!uncrushed_result) {
     return std::unexpected(std::move(uncrushed_result).error());
   }

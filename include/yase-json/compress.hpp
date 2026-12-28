@@ -25,7 +25,7 @@ inline auto compress_generic(glz::generic const& data) -> result<std::string> {
 
 namespace yase_json {
 
-inline auto try_compress(std::string_view json_str) -> detail::result<std::string> {
+[[nodiscard]] inline auto try_compress(std::string_view json_str) -> Result<std::string> {
   auto data = glz::generic{};
   if (auto const ec = glz::read_json(data, json_str)) {
     return detail::err("Failed to parse JSON: " + glz::format_error(ec, json_str));

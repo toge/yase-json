@@ -171,7 +171,7 @@ inline auto decode(std::string_view key, glz::generic::array_t const& values, si
 
 namespace yase_json {
 
-inline auto try_decompress(std::string_view compressed_json_str) -> detail::result<std::string> {
+[[nodiscard]] inline auto try_decompress(std::string_view compressed_json_str) -> Result<std::string> {
   auto compressed = glz::generic{};
   if (auto const ec = glz::read_json(compressed, compressed_json_str)) {
     return detail::err("Failed to parse compressed JSON: " + glz::format_error(ec, compressed_json_str));
