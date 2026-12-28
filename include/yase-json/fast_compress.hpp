@@ -167,8 +167,10 @@ inline auto FastCompressor::encode_object(glz::generic::object_t const& object) 
 }
 
 inline auto FastCompressor::reset() noexcept -> void {
-  // memory_ の再構築により value_cache / schema_cache を含む全キャッシュをクリアする
-  memory_ = detail::CompressionMemory{};
+  // コンテナを再利用してバケット再確保を避け、noexcept を保証する
+  memory_.values.clear();
+  memory_.value_cache.clear();
+  memory_.schema_cache.clear();
   schema_snapshot_size_ = 0;
   ++schema_generation_;
   schema_cached_ = false;
