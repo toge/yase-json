@@ -97,7 +97,7 @@ TEST_CASE("FastCrusher の基本動作", "[fast_crush]") {
 
   SECTION("warm_up 後の try_crush が try_uncrush で復元できる") {
     auto const template_json = R"({"key_0":1.0,"key_1":"hello"})";
-    crusher.warm_up(template_json);
+    REQUIRE(crusher.warm_up(template_json));
 
     auto const input = R"({"key_0":9.9,"key_1":"world"})";
     auto crushed_result = crusher.try_crush(input);
@@ -118,7 +118,7 @@ TEST_CASE("FastCrusher の基本動作", "[fast_crush]") {
 
   SECTION("warm_up 後の複数回 try_crush が各回 try_uncrush で復元できる") {
     auto const template_json = R"({"key_0":1.0,"key_1":2.0,"key_2":3.0})";
-    crusher.warm_up(template_json);
+    REQUIRE(crusher.warm_up(template_json));
 
     auto const input1 = R"({"key_0":10.0,"key_1":20.0,"key_2":30.0})";
     auto const input2 = R"({"key_0":100.0,"key_1":200.0,"key_2":300.0})";
@@ -149,14 +149,14 @@ TEST_CASE("FastCrusher の基本動作", "[fast_crush]") {
   }
 
   SECTION("reset() 後に再 warm_up して正常動作する") {
-    crusher.warm_up(R"({"a":1.0,"b":2.0})");
+    REQUIRE(crusher.warm_up(R"({"a":1.0,"b":2.0})"));
     auto crushed1_result = crusher.try_crush(R"({"a":10.0,"b":20.0})");
     REQUIRE(crushed1_result);
     verify_json_equal(R"({"a":10.0,"b":20.0})", *crusher.try_uncrush(*crushed1_result));
 
     crusher.reset();
 
-    crusher.warm_up(R"({"x":1.0,"y":2.0})");
+    REQUIRE(crusher.warm_up(R"({"x":1.0,"y":2.0})"));
     auto crushed2_result = crusher.try_crush(R"({"x":90.0,"y":80.0})");
     REQUIRE(crushed2_result);
     verify_json_equal(R"({"x":90.0,"y":80.0})", *crusher.try_uncrush(*crushed2_result));
@@ -168,7 +168,7 @@ TEST_CASE("FastCrusher dictionary collision handling (Bug B regression)", "[fast
 
   SECTION("置換文字が後続入力に含まれる場合でも復元が壊れない") {
     auto const template_json = R"({"key_0":1.0,"key_1":2.0,"key_2":3.0,"key_3":4.0})";
-    crusher.warm_up(template_json);
+    REQUIRE(crusher.warm_up(template_json));
 
     // 辞書の置換文字は 0x20-0xFE から選ばれる。ASCII範囲の置換文字が
     // 後続入力に含まれると以前は復元が破損した。per-entry skip により
@@ -191,7 +191,7 @@ TEST_CASE("FastCrusher dictionary collision handling (Bug B regression)", "[fast
   }
 
   SECTION("ASCIIのみの入力では従来通り圧縮・復元できる") {
-    crusher.warm_up(R"({"a":1.0,"b":2.0})");
+    REQUIRE(crusher.warm_up(R"({"a":1.0,"b":2.0})"));
     auto const input = R"({"a":10.0,"b":20.0})";
     auto crushed_result = crusher.try_crush(input);
     REQUIRE(crushed_result);
@@ -244,6 +244,47 @@ TEST_CASE("FastCompressor snapshot scope regression", "[fast_compress][regressio
       REQUIRE(decompressed_result);
       verify_json_equal("{}", *decompressed_result);
     }
+  }
+}
+
+TEST_CASE("FastCrusher warm_up エラーと辞書適用のサイズ回帰", "[fast_crush][regression]") {
+  SECTION("不正 UTF-8 の warm_up はエラーを返し、その後の正常入力で復旧できる") {
+    yase_json::FastCrusher crusher;
+    auto const invalid = std::string{"\xC0\x80", 2};
+    auto result = crusher.warm_up(invalid);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message == "Invalid UTF-8");
+
+    REQUIRE(crusher.warm_up(R"({"a":"hello","b":"hello"})"));
+    auto const input = R"({"a":"hello","b":"hello"})";
+    auto crushed = crusher.try_crush(input);
+    REQUIRE(crushed);
+    auto uncrushed = crusher.try_uncrush(*crushed);
+    REQUIRE(uncrushed);
+    verify_json_equal(input, *uncrushed);
+  }
+
+  SECTION("入力に存在しない辞書パターンを出力へ追記しない") {
+    yase_json::FastCrusher crusher;
+    REQUIRE(crusher.warm_up(R"({"k":"repeated_segment_repeated_segment_repeated_segment"})"));
+    auto const input = R"({"x":"unique_value"})";
+    auto result = crusher.try_crush(input);
+    REQUIRE(result);
+    REQUIRE(result->find("repeated_segment") == std::string::npos);
+
+    auto restored = crusher.try_uncrush(*result);
+    REQUIRE(restored);
+    verify_json_equal(input, *restored);
+  }
+
+  SECTION("初回 try_crush は通常の try_crush と同じ結果を返す") {
+    yase_json::FastCrusher crusher;
+    auto const input = R"({"a":"value","b":"value","c":"value"})";
+    auto fast_result = crusher.try_crush(input);
+    auto normal_result = yase_json::try_crush(input);
+    REQUIRE(fast_result);
+    REQUIRE(normal_result);
+    REQUIRE(*fast_result == *normal_result);
   }
 }
 
