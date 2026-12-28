@@ -419,11 +419,17 @@ auto run_greedy_loop(std::u16string string, int64_t const max_len, OnReplacement
   auto split_string = std::u16string{};
   auto candidates = build_initial_candidates(string, max_len);
   auto replace_pos = static_cast<int>(replacement_characters_utf16.size());
+  std::bitset<65536> present;
+  std::vector<uint16_t> present_chars;
 
   while (true) {
-    std::bitset<65536> present;
+    present_chars.clear();
     for (auto const c : string) {
-      present.set(static_cast<uint16_t>(c));
+      auto const value = static_cast<uint16_t>(c);
+      if (!present.test(value)) {
+        present.set(value);
+        present_chars.push_back(value);
+      }
     }
 
     auto replace_char = char16_t{0};
@@ -443,22 +449,26 @@ auto run_greedy_loop(std::u16string string, int64_t const max_len, OnReplacement
     auto const rep_len = encoded_uri_length(std::u16string_view{&replace_char, 1});
     auto const delim_len = encoded_uri_length(std::u16string_view{&JSON_CRUSH_DELIMITER, 1});
 
-    auto it = candidates.begin();
-    while (it != candidates.end()) {
-      auto delta = (it->count - 1) * it->encoded_length - (it->count + 1) * rep_len;
+    auto write_idx = size_t{0};
+    for (auto read_idx = size_t{0}; read_idx < candidates.size(); ++read_idx) {
+      auto& candidate = candidates[read_idx];
+      auto delta = (candidate.count - 1) * candidate.encoded_length - (candidate.count + 1) * rep_len;
       if (split_string.empty()) {
         delta -= delim_len;
       }
       if (delta <= 0) {
-        it = candidates.erase(it);
-      } else {
-        if (delta > best_delta) {
-          best_delta = delta;
-          best_idx = std::distance(candidates.begin(), it);
-        }
-        ++it;
+        continue;
       }
+      if (delta > best_delta) {
+        best_delta = delta;
+        best_idx = write_idx;
+      }
+      if (write_idx != read_idx) {
+        candidates[write_idx] = std::move(candidate);
+      }
+      ++write_idx;
     }
+    candidates.resize(write_idx);
     if (best_delta <= 0 || candidates.empty()) {
       break;
     }
@@ -468,7 +478,7 @@ auto run_greedy_loop(std::u16string string, int64_t const max_len, OnReplacement
     string = replace_all_with_char<char16_t>(string, best_sub, replace_char);
     string.push_back(replace_char);
     string.append(best_sub);
-    split_string.insert(split_string.begin(), replace_char);
+    split_string.push_back(replace_char);
 
     auto next_cands = std::vector<OrderedCandidate>{};
     auto seen = std::unordered_map<std::u16string, size_t>{};
@@ -484,7 +494,11 @@ auto run_greedy_loop(std::u16string string, int64_t const max_len, OnReplacement
     }
     candidates = std::move(next_cands);
     count_candidates(string, candidates);
+    for (auto const value : present_chars) {
+      present.reset(value);
+    }
   }
+  std::ranges::reverse(split_string);
   return {std::move(string), std::move(split_string)};
 }
 

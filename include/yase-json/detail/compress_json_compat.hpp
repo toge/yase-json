@@ -8,6 +8,7 @@
 #include <ranges>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -505,24 +506,13 @@ struct CompressionMemory {
 
 // 3箇所で重複していた圧縮結果のシリアライズを集約
 inline auto write_compressed(std::vector<std::string> const& values, std::string const& root_key) -> result<std::string> {
-  auto vals = glz::generic::array_t{};
-  vals.reserve(values.size());
-  for (auto const& v : values) {
-    auto node = glz::generic{};
-    node = v;
-    vals.emplace_back(std::move(node));
+  auto total_size = values.size() * 3 + root_key.size() + 4;
+  for (auto const& value : values) {
+    total_size += value.size();
   }
-  auto result = glz::generic::array_t{};
-  auto values_node = glz::generic{};
-  values_node = std::move(vals);
-  result.emplace_back(std::move(values_node));
-  auto root_node = glz::generic{};
-  root_node = root_key;
-  result.emplace_back(std::move(root_node));
-  auto final_node = glz::generic{};
-  final_node = std::move(result);
   auto out = std::string{};
-  if (auto const ec = glz::write_json(final_node, out)) {
+  out.reserve(total_size);
+  if (auto const ec = glz::write_json(std::forward_as_tuple(values, root_key), out)) {
     return err("Failed to generate compressed JSON");
   }
   return out;

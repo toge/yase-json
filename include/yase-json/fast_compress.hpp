@@ -87,7 +87,7 @@ inline auto FastCompressor::try_compress(std::string_view json_str) -> detail::r
 
   // オブジェクト以外の入力は通常の compress に委譲
   if (!data.is_object()) {
-    return yase_json::try_compress(json_str);
+    return detail::compress_generic(data);
   }
 
   // フィールド選択が有効な場合、オブジェクトをフィルタリング
