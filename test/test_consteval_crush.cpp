@@ -101,9 +101,10 @@ TEST_CASE("consteval crush matches runtime regressions", "[consteval_crush]") {
   }
 
   SECTION("U+0001 is removed like runtime") {
-    constexpr auto input = yase_json::FixedString{"{\"a\":\001\"value\",\"b\":\"value\"}"};
+    constexpr auto input = yase_json::FixedString{"a\001b"};
     constexpr auto crushed = yase_json::ct::crush<input>();
-    REQUIRE(check_crush_parity<input>().sv() == crushed.sv());
+    REQUIRE(crushed.sv().find('\001') == std::string_view::npos);
+    REQUIRE(check_crush_parity<input>().sv() == yase_json::ct::crush<"ab">().sv());
   }
 }
 

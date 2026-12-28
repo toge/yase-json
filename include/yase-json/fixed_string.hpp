@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdlib>
 #include <string_view>
 
 // frozenchars が利用可能な場合は FrozenString を NTTP として直接受け取れるようにする
@@ -16,6 +17,18 @@
 #endif
 
 namespace yase_json {
+
+namespace detail {
+
+/**
+ * @brief FrozenString 変換時の境界違反通知
+ * @note 定数評価中は非 constexpr 関数の呼び出しとなりコンパイルエラーになる
+ */
+[[noreturn]] inline void fixed_string_bounds_violation() noexcept {
+  std::abort();
+}
+
+} // namespace detail
 
 /**
  * @brief コンパイル時固定長文字列
@@ -55,6 +68,9 @@ struct FixedString {
     requires(M <= N)
   constexpr FixedString(frozenchars::FrozenString<M> const& src) noexcept {
     auto const s = src.sv();
+    if (s.size() >= N) {
+      detail::fixed_string_bounds_violation();
+    }
     for (size_t i = 0; i < s.size(); ++i) {
       buf[i] = s[i];
     }

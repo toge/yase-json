@@ -148,15 +148,14 @@ constexpr auto count_candidates(std::u16string_view const string, std::vector<Or
   if (candidates.empty()) {
     return;
   }
-  auto positions = std::vector<size_t>{};
   for (auto& candidate : candidates) {
-    positions.clear();
-    size_t pos = string.find(candidate.value);
-    while (pos != std::u16string_view::npos) {
-      positions.push_back(pos);
-      pos = string.find(candidate.value, pos + 1);
+    auto count = int64_t{0};
+    auto pos = size_t{0};
+    while ((pos = string.find(candidate.value, pos)) != std::u16string_view::npos) {
+      ++count;
+      pos += candidate.value.size();
     }
-    candidate.count = greedy_non_overlapping_count(positions, candidate.value.size());
+    candidate.count = count;
   }
   candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
                                   [](auto const& candidate) { return candidate.count <= 1; }),
@@ -175,12 +174,13 @@ constexpr auto count_candidates(std::u16string_view const string, std::vector<Or
   auto candidates = build_initial_candidates(string, max_len);
   auto replace_pos = static_cast<int>(replacement_characters_utf16.size());
 
-  while (true) {
-    std::bitset<65536> present;
-    for (auto const c : string) {
-      present.set(static_cast<uint16_t>(c));
-    }
+  // 置換で新たに出現する文字は replace_char のみ（候補部分文字列は辞書へ再追記される）
+  std::bitset<65536> present;
+  for (auto const c : string) {
+    present.set(static_cast<uint16_t>(c));
+  }
 
+  while (true) {
     auto replace_char = char16_t{0};
     while (replace_pos > 0) {
       auto const c = replacement_characters_utf16[--replace_pos];
@@ -224,6 +224,7 @@ constexpr auto count_candidates(std::u16string_view const string, std::vector<Or
     string.push_back(replace_char);
     string.append(best_sub);
     split_string.push_back(replace_char);
+    present.set(static_cast<uint16_t>(replace_char));
 
     auto next_candidates = std::vector<OrderedCandidate>{};
     // shortcut: consteval では候補重複除去を線形探索で行う。大入力でコンパイル時間が問題ならハッシュ化する
@@ -311,12 +312,18 @@ template <FixedString Input>
   return out;
 }
 
+/// @brief crush 前処理済みの UTF-16 文字列とデリミタ位置
+struct PreparedCrushed {
+  std::u16string string;
+  size_t delimiter_pos = std::u16string::npos;
+};
+
 /**
- * @brief crush 済み文字列を元の JSON へ復元する（コンパイル時）
+ * @brief uncrush の共通入力検証と UTF-16 変換を行う
  * @param input crush 済み文字列
- * @return 復元した UTF-8 文字列
+ * @return 末尾 '_' を除去した UTF-16 とデリミタ位置
  */
-[[nodiscard]] consteval auto uncrush_to_string(std::string_view const input) -> std::string {
+[[nodiscard]] consteval auto prepare_crushed(std::string_view const input) -> PreparedCrushed {
   auto string_result = utf8_to_utf16(input);
   if (!string_result) {
     consteval_fail("yase-json: ct::uncrush: invalid UTF-8 input");
@@ -330,8 +337,19 @@ template <FixedString Input>
   if (std::count(string.begin(), string.end(), JSON_CRUSH_DELIMITER) > 1) {
     consteval_fail("yase-json: ct::uncrush: multiple delimiters");
   }
-
   auto const delimiter_pos = string.find(JSON_CRUSH_DELIMITER);
+  return {std::move(string), delimiter_pos};
+}
+
+/**
+ * @brief JSONCrush 圧縮文字列を元の JSON へ復元する（コンパイル時）
+ * @param input crush 済み文字列
+ * @return 復元した UTF-8 文字列
+ */
+[[nodiscard]] consteval auto uncrush_to_string(std::string_view const input) -> std::string {
+  auto prepared = prepare_crushed(input);
+  auto string = std::move(prepared.string);
+  auto const delimiter_pos = prepared.delimiter_pos;
   auto uncrushed = delimiter_pos == std::u16string::npos ? std::move(string) : string.substr(0, delimiter_pos);
   if (delimiter_pos != std::u16string::npos) {
     for (auto const replacement : std::u16string_view{string}.substr(delimiter_pos + 1)) {
@@ -356,14 +374,14 @@ template <FixedString Input>
       rebuilt.reserve(new_size);
       auto pos = size_t{0};
       for (size_t i = 0; i < count; ++i) {
-        auto const found = uncrushed.find(replacement, pos);
-        rebuilt.append(std::u16string_view{uncrushed}.substr(pos, found - pos));
+        auto const found = prefix.find(replacement, pos);
+        rebuilt.append(prefix.substr(pos, found - pos));
         if (!original.empty()) {
           rebuilt.append(original);
         }
         pos = found + 1;
       }
-      rebuilt.append(std::u16string_view{uncrushed}.substr(pos, last - pos));
+      rebuilt.append(prefix.substr(pos));
       uncrushed = std::move(rebuilt);
     }
   }
@@ -376,13 +394,123 @@ template <FixedString Input>
 }
 
 /**
- * @brief uncrush 後の出力に必要なバッファ長を算出する
+ * @brief セグメント列へ文字列ビューを追記する
+ * @param segments 追記先
+ * @param segment 追記するビュー
+ * @details 元文字列上で連続している場合は結合してセグメント数を抑える
+ */
+constexpr auto append_rope_segment(std::vector<std::u16string_view>& segments, std::u16string_view const segment) {
+  if (segment.empty()) return;
+  if (!segments.empty() && segments.back().data() + segments.back().size() == segment.data()) {
+    segments.back() = std::u16string_view{segments.back().data(), segments.back().size() + segment.size()};
+    return;
+  }
+  segments.push_back(segment);
+}
+
+/**
+ * @brief 展開後の UTF-16 長だけを算出する（バッファ長計算用）
+ *
+ * @param input crush 済み文字列
+ * @return 展開後（swap・UTF-8 変換前）の UTF-16 コードユニット数
+ * @details 展開結果を文字列としてコピーせず、元入力へのビュー列で置換を模擬する。
+ * uncrush と同じ検証・サイズ上限チェックもここで行う。
+ */
+[[nodiscard]] consteval auto uncrushed_units(std::string_view const input) -> size_t {
+  auto prepared = prepare_crushed(input);
+  auto const& string = prepared.string;
+  auto const delimiter_pos = prepared.delimiter_pos;
+  auto const full = std::u16string_view{string};
+  auto const body = delimiter_pos == std::u16string::npos ? full : full.substr(0, delimiter_pos);
+
+  auto rope = std::vector<std::u16string_view>{};
+  append_rope_segment(rope, body);
+  if (delimiter_pos != std::u16string::npos) {
+    for (auto const replacement : full.substr(delimiter_pos + 1)) {
+      auto last_segment = size_t{0};
+      auto last_pos = size_t{0};
+      auto found_last = false;
+      for (auto index = rope.size(); index-- > 0;) {
+        auto const pos = rope[index].rfind(replacement);
+        if (pos != std::u16string_view::npos) {
+          last_segment = index;
+          last_pos = pos;
+          found_last = true;
+          break;
+        }
+      }
+      if (!found_last) {
+        consteval_fail("yase-json: ct::uncrush: replacement token not found");
+      }
+
+      auto const last_view = rope[last_segment];
+      auto original_segments = std::vector<std::u16string_view>{};
+      append_rope_segment(original_segments, last_view.substr(last_pos + 1));
+      for (size_t i = last_segment + 1; i < rope.size(); ++i) {
+        append_rope_segment(original_segments, rope[i]);
+      }
+      auto original_units = size_t{0};
+      for (auto const seg : original_segments) {
+        original_units += seg.size();
+      }
+
+      auto prefix_segments = std::vector<std::u16string_view>{};
+      for (size_t i = 0; i < last_segment; ++i) {
+        append_rope_segment(prefix_segments, rope[i]);
+      }
+      append_rope_segment(prefix_segments, last_view.substr(0, last_pos));
+
+      auto prefix_units = size_t{0};
+      auto count = size_t{0};
+      for (auto const seg : prefix_segments) {
+        prefix_units += seg.size();
+        for (auto pos = seg.find(replacement); pos != std::u16string_view::npos;
+             pos = seg.find(replacement, pos + 1)) {
+          ++count;
+        }
+      }
+      if (prefix_units > kMaxUncrushSize ||
+          (original_units > 1 && count > (kMaxUncrushSize - prefix_units) / (original_units - 1))) {
+        consteval_fail("yase-json: ct::uncrush: output size limit exceeded");
+      }
+
+      auto rebuilt = std::vector<std::u16string_view>{};
+      for (auto const seg : prefix_segments) {
+        auto start = size_t{0};
+        while (true) {
+          auto const pos = seg.find(replacement, start);
+          if (pos == std::u16string_view::npos) {
+            append_rope_segment(rebuilt, seg.substr(start));
+            break;
+          }
+          append_rope_segment(rebuilt, seg.substr(start, pos - start));
+          for (auto const orig : original_segments) {
+            append_rope_segment(rebuilt, orig);
+          }
+          start = pos + 1;
+        }
+      }
+      rope = std::move(rebuilt);
+    }
+  }
+
+  auto units = size_t{0};
+  for (auto const seg : rope) {
+    units += seg.size();
+  }
+  return units;
+}
+
+/**
+ * @brief uncrush 出力用のバッファ長上限を算出する
  * @tparam Input crush 済み入力
- * @return 終端 '\0' を含む必要バッファ長
+ * @return 終端 '\0' を含むバッファ長の上限
+ * @details swap の逆変換で最大 2 倍の UTF-16 ユニット、UTF-8 化で最大 3 バイト/ユニット
+ * になるため `6 * units + 1` を上限とする
  */
 template <FixedString Input>
-[[nodiscard]] consteval auto uncrushed_size() -> size_t {
-  return uncrush_to_string(Input.sv()).size() + 1;
+[[nodiscard]] consteval auto uncrushed_capacity() -> size_t {
+  return uncrushed_units(Input.sv()) * 6 + 1;
 }
 
 } // namespace detail
@@ -415,9 +543,12 @@ template <FixedString Input>
  */
 template <FixedString Input>
 [[nodiscard]] consteval auto uncrush() {
-  constexpr auto size = detail::uncrushed_size<Input>();
+  constexpr auto capacity = detail::uncrushed_capacity<Input>();
   auto const result = detail::uncrush_to_string(Input.sv());
-  auto out = FixedString<size>{};
+  if (result.size() >= capacity) {
+    detail::consteval_fail("yase-json: ct::uncrush: output exceeds internal buffer");
+  }
+  auto out = FixedString<capacity>{};
   for (size_t i = 0; i < result.size(); ++i) {
     out.buf[i] = result[i];
   }
