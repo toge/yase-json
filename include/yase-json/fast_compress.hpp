@@ -204,7 +204,7 @@ inline auto FastCompressor::keys_match_schema(glz::generic::object_t const& obje
 class FastCrusher {
 public:
   /** @brief テンプレートJSONで辞書を事前構築する（任意。省略時は初回 try_crush() で構築） */
-  auto warm_up(std::string_view template_json) -> void;
+  [[nodiscard]] auto warm_up(std::string_view template_json) -> Result<void>;
 
   /** @brief crush する。warm_up() 済みか初回呼び出し後は辞書を再利用する。 */
   [[nodiscard]] auto try_crush(std::string_view input) -> Result<std::string>;
@@ -225,8 +225,8 @@ private:
   std::vector<DictEntry> dictionary_{};
   bool dictionary_built_{false};
 
-  /** @brief 通常の crush ルーチンで辞書を構築する */
-  auto build_dictionary(std::string_view template_json) -> void;
+  /** @brief 通常の crush ルーチンで辞書を構築し、初回 crush 結果を返す */
+  auto build_dictionary(std::string_view template_json) -> Result<std::string>;
 
   /** @brief 辞書を入力文字列に適用する */
   [[nodiscard]] auto apply_dictionary(std::u16string string) const -> detail::result<std::string>;
@@ -234,14 +234,19 @@ private:
 
 // --- FastCrusher 実装 ---
 
-inline auto FastCrusher::warm_up(std::string_view template_json) -> void {
+inline auto FastCrusher::warm_up(std::string_view template_json) -> Result<void> {
   reset();
-  build_dictionary(template_json);
+  auto result = build_dictionary(template_json);
+  if (!result) {
+    return std::unexpected(std::move(result).error());
+  }
+  return {};
 }
 
 inline auto FastCrusher::try_crush(std::string_view input) -> Result<std::string> {
   if (!dictionary_built_) {
-    build_dictionary(input);
+    reset();
+    return build_dictionary(input);
   }
 
   auto string_result = detail::utf8_to_utf16(input);
@@ -267,12 +272,10 @@ inline auto FastCrusher::reset() noexcept -> void {
   dictionary_built_ = false;
 }
 
-inline auto FastCrusher::build_dictionary(std::string_view template_json) -> void {
+inline auto FastCrusher::build_dictionary(std::string_view template_json) -> Result<std::string> {
   auto string_result = detail::utf8_to_utf16(template_json);
-  // UTF-8 変換は失敗しないはずだが、失敗時は空の辞書で続行
   if (!string_result) {
-    dictionary_built_ = true;
-    return;
+    return std::unexpected(std::move(string_result).error());
   }
   auto string = std::move(*string_result);
   string.erase(
@@ -281,13 +284,21 @@ inline auto FastCrusher::build_dictionary(std::string_view template_json) -> voi
   );
   string = detail::json_crush_swap(string);
 
-  std::ignore = detail::run_greedy_loop(
+  auto crushed = detail::run_greedy_loop(
     std::move(string), 50,
     [this](std::u16string const& pattern, char16_t const replace_char) {
       dictionary_.push_back({pattern, replace_char});
     }
   );
   dictionary_built_ = true;
+
+  auto output = std::move(crushed.crushed);
+  if (!crushed.split.empty()) {
+    output.push_back(detail::JSON_CRUSH_DELIMITER);
+    output += crushed.split;
+  }
+  output.push_back(u'_');
+  return detail::utf16_to_utf8(output);
 }
 
 inline auto FastCrusher::apply_dictionary(std::u16string string) const -> detail::result<std::string> {
@@ -298,7 +309,15 @@ inline auto FastCrusher::apply_dictionary(std::u16string string) const -> detail
   // uncrush の区切り文字と衝突して復元が破損するため、そのエントリをスキップする
   // 復元可能性を優先してエントリ単位でスキップする。
   for (auto const& entry : dictionary_) {
-    if (string.find(entry.replacement_char) != std::u16string::npos) {
+    if (entry.pattern.size() < 2 || string.find(entry.replacement_char) != std::u16string::npos) {
+      continue;
+    }
+    auto count = size_t{0};
+    for (auto pos = string.find(entry.pattern); pos != std::u16string::npos;
+         pos = string.find(entry.pattern, pos + entry.pattern.size())) {
+      ++count;
+    }
+    if (count == 0 || count * (entry.pattern.size() - 1) <= entry.pattern.size() + 2) {
       continue;
     }
     string = detail::replace_all_with_char<char16_t>(

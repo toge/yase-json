@@ -79,7 +79,7 @@ TEST_CASE("Property: crush/uncrush is identity", "[property][crush]") {
 
 TEST_CASE("Property: FastCrusher round-trip after warm_up with varied inputs", "[property][fast_crush]") {
   yase_json::FastCrusher crusher;
-  crusher.warm_up(R"({"key_0":1.0,"key_1":2.0,"key_2":3.0})");
+  REQUIRE(crusher.warm_up(R"({"key_0":1.0,"key_1":2.0,"key_2":3.0})"));
 
   auto const inputs = std::vector<std::string>{
       R"({"key_0":9.9,"key_1":8.8,"key_2":7.7})",
