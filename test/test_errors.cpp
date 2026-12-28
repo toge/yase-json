@@ -1,5 +1,6 @@
 #include <catch2/catch_all.hpp>
 #include <glaze/glaze.hpp>
+#include <vector>
 
 #include "yase-json/compress.hpp"
 #include "yase-json/decompress.hpp"
@@ -33,6 +34,34 @@ TEST_CASE("Decompressor rejects malformed inputs", "[error][decompress]") {
     auto result = yase_json::try_decompress(R"([[],123])");
     REQUIRE_FALSE(result);
     REQUIRE(result.error().message == "Root key must be a string");
+  }
+
+  SECTION("DAG expansion bomb is rejected by node limit") {
+    auto const make_dag = [](int const depth) {
+      auto values = std::vector<std::string>{"b|T"};
+      for (int i = 1; i <= depth; ++i) {
+        auto const prev = yase_json::detail::to_base62(static_cast<uint64_t>(i - 1));
+        values.push_back("a|" + prev + "|" + prev);
+      }
+      auto compressed = std::string{"[["};
+      for (size_t i = 0; i < values.size(); ++i) {
+        if (i != 0) compressed.push_back(',');
+        compressed.push_back('"');
+        compressed += values[i];
+        compressed.push_back('"');
+      }
+      compressed += "],\"";
+      compressed += yase_json::detail::to_base62(static_cast<uint64_t>(depth));
+      compressed += "\"]";
+      return compressed;
+    };
+
+    auto const small_result = yase_json::try_decompress(make_dag(5));
+    REQUIRE(small_result);
+
+    auto const bomb_result = yase_json::try_decompress(make_dag(19));
+    REQUIRE_FALSE(bomb_result);
+    REQUIRE(bomb_result.error().message == "Decompression node limit exceeded");
   }
 
   SECTION("out-of-range key") {
