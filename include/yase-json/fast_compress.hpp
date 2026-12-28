@@ -5,6 +5,7 @@
 #include <expected>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include <glaze/glaze.hpp>
@@ -53,12 +54,19 @@ private:
   bool schema_cached_{false};
   std::vector<std::string> cached_keys_{};
   std::string cached_schema_key_{};
+  std::unordered_map<std::string, std::string,
+                     detail::string_hash, std::equal_to<>> snapshot_value_cache_{};
+  std::unordered_map<std::string, std::string,
+                     detail::string_hash, std::equal_to<>> snapshot_schema_cache_{};
 
   std::vector<std::string> target_fields_{};
   bool is_selective_{false};
 
   /** @brief オブジェクトのキーがスキーマと一致するか確認する */
   auto keys_match_schema(glz::generic::object_t const& object) const -> bool;
+
+  /** @brief 学習済みスキーマキーを使ってトップレベルオブジェクトをエンコードする */
+  auto encode_object(glz::generic::object_t const& object) -> detail::result<std::string>;
 };
 
 template<FixedString... Fields>
@@ -96,15 +104,17 @@ inline auto FastCompressor::try_compress(std::string_view json_str) -> detail::r
 
   auto const& object = data.get<glz::generic::object_t>();
 
+  if (object.empty()) {
+    auto memory = detail::CompressionMemory{};
+    auto const root_key = memory.get_value_key("o|");
+    return detail::write_compressed(memory.values, root_key);
+  }
+
   // 初回、またはキー集合が変化した場合
   if (!schema_cached_ || !keys_match_schema(object)) {
     reset();
-    auto const root_key = memory_.add_value(data);
-    if (!root_key) {
-      return std::unexpected(std::move(root_key).error());
-    }
 
-    // スキーマ関連のエントリをキャッシュ
+    // スキーマ関連のエントリのみを登録してスナップショットを取得
     cached_keys_.clear();
     for (auto const& [key, _] : object) {
       std::ignore = _;
@@ -112,45 +122,22 @@ inline auto FastCompressor::try_compress(std::string_view json_str) -> detail::r
     }
     cached_schema_key_ = memory_.get_schema(cached_keys_);
     schema_snapshot_size_ = memory_.values.size();
+    snapshot_value_cache_ = memory_.value_cache;
+    snapshot_schema_cache_ = memory_.schema_cache;
     schema_cached_ = true;
 
-    return detail::write_compressed(memory_.values, *root_key);
+    return encode_object(object);
   }
 
-  // 2回目以降: スキーマは固定。値部分のみをエンコード
+  // 2回目以降: スナップショット時点の状態に復元してから値部分のみをエンコード
   memory_.values.resize(schema_snapshot_size_);
+  memory_.value_cache = snapshot_value_cache_;
+  memory_.schema_cache = snapshot_schema_cache_;
 
-  // value_cache からスナップショット以降のエントリを除去
-  auto& cache = memory_.value_cache;
-  for (auto it = cache.begin(); it != cache.end();) {
-    auto const index = detail::from_base62(it->second);
-    if (!index) {
-      return std::unexpected(std::move(index).error());
-    }
-    if (*index >= schema_snapshot_size_) {
-      it = cache.erase(it);
-    }
-    else {
-      ++it;
-    }
-  }
+  return encode_object(object);
+}
 
-  // schema_cache のエントリが参照する value_key も
-  // スナップショット範囲内 [0, schema_snapshot_size_) に収まることを保証する。
-  // スキーマは固定されているため通常クリア不要だが、
-  // values の resize 後に schema_cache の整合性を明示的に検証する。
-  // キャッシュヒット後は schema_snapshot_size_ 以降に新規エントリは追加されないため
-  // 既存の schema_cache エントリは全て有効である。
-  // ただし不変条件として assert を追加する:
-#ifndef NDEBUG
-  for (auto const& [sig, key] : memory_.schema_cache) {
-    auto const index = detail::from_base62(key);
-    assert(index && *index < schema_snapshot_size_
-           && "schema_cache key out of snapshot range");
-  }
-#endif
-
-  // スキーマキーを直接使い、各値をエンコード
+inline auto FastCompressor::encode_object(glz::generic::object_t const& object) -> detail::result<std::string> {
   auto encoded = std::string{"o|"};
   encoded += cached_schema_key_;
   for (auto const& [key, child] : object) {
@@ -173,6 +160,8 @@ inline auto FastCompressor::reset() noexcept -> void {
   schema_cached_ = false;
   cached_keys_.clear();
   cached_schema_key_.clear();
+  snapshot_value_cache_.clear();
+  snapshot_schema_cache_.clear();
 }
 
 inline auto FastCompressor::keys_match_schema(glz::generic::object_t const& object) const -> bool {
