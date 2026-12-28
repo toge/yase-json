@@ -3,6 +3,7 @@
 #include <expected>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "yase-json/compress.hpp"
 #include "yase-json/crush.hpp"

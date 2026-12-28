@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <expected>
+#include <functional>
 #include <limits>
 #include <ranges>
 #include <string>

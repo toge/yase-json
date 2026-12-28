@@ -1,4 +1,6 @@
 #include <catch2/catch_all.hpp>
+#include <ranges>
+#include <tuple>
 
 #include "yase-json/crush.hpp"
 

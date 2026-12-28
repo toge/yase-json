@@ -1,18 +1,21 @@
 #pragma once
 
-#include <cassert>
-#include <cstdint>
+#include <algorithm>
+#include <cstddef>
 #include <expected>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <glaze/glaze.hpp>
 
 #include "yase-json/compress.hpp"
 #include "yase-json/crush.hpp"
+#include "yase-json/detail/compress_json_compat.hpp"
 #include "yase-json/detail/error.hpp"
 
 namespace yase_json {
