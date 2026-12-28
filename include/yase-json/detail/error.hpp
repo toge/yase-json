@@ -22,7 +22,7 @@ using error = Error;
 template <typename T>
 using result = Result<T>;
 
-inline auto err(std::string message) -> std::unexpected<error> {
+constexpr auto err(std::string message) -> std::unexpected<error> {
   return std::unexpected{error{std::move(message)}};
 }
 
