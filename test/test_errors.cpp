@@ -1,5 +1,6 @@
 #include <catch2/catch_all.hpp>
 #include <glaze/glaze.hpp>
+#include <limits>
 #include <type_traits>
 #include <vector>
 
@@ -129,6 +130,44 @@ TEST_CASE("Decompressor rejects malformed inputs", "[error][decompress]") {
     REQUIRE_FALSE(result);
   }
 
+}
+
+TEST_CASE("decode_special_number strict matching and JSON compatibility", "[error][decompress]") {
+  SECTION("trailing garbage after special number prefix is rejected") {
+    for (auto const* encoded : {
+           R"([["N|+garbage"],"0"])",
+           R"([["N|-extra"],"0"])",
+           R"([["N|0x"],"0"])",
+         }) {
+      auto result = yase_json::try_decompress(encoded);
+      REQUIRE_FALSE(result);
+      REQUIRE(result.error().message.find("Unknown special number") != std::string::npos);
+    }
+  }
+
+  SECTION("non-finite special numbers are rejected as unsupported") {
+    for (auto const* encoded : {
+           R"([["N|+"],"0"])",
+           R"([["N|-"],"0"])",
+           R"([["N|0"],"0"])",
+         }) {
+      auto result = yase_json::try_decompress(encoded);
+      REQUIRE_FALSE(result);
+      REQUIRE(result.error().message.find("not supported") != std::string::npos);
+    }
+  }
+
+  SECTION("encoding non-finite numbers is rejected") {
+    auto positive_inf = yase_json::detail::encode_number(std::numeric_limits<double>::infinity());
+    REQUIRE_FALSE(positive_inf);
+    REQUIRE(positive_inf.error().message.find("Non-finite") != std::string::npos);
+
+    auto negative_inf = yase_json::detail::encode_number(-std::numeric_limits<double>::infinity());
+    REQUIRE_FALSE(negative_inf);
+
+    auto nan = yase_json::detail::encode_number(std::numeric_limits<double>::quiet_NaN());
+    REQUIRE_FALSE(nan);
+  }
 }
 
 TEST_CASE("Compressor rejects invalid input", "[error][compress]") {

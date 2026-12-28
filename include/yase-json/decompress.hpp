@@ -2,7 +2,6 @@
 
 #include <cstddef>
 #include <expected>
-#include <limits>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -63,16 +62,10 @@ inline auto decode_number(std::string_view encoded) -> result<glz::generic> {
 }
 
 inline auto decode_special_number(std::string_view encoded) -> result<glz::generic> {
-  switch (encoded.size() > 2 ? encoded[2] : '\0') {
-    case '+':
-      return make_node(std::numeric_limits<double>::infinity());
-    case '-':
-      return make_node(-std::numeric_limits<double>::infinity());
-    case '0':
-      return make_node(std::numeric_limits<double>::quiet_NaN());
-    default:
-      return err("Unknown special number encoding");
+  if (encoded == "N|+" || encoded == "N|-" || encoded == "N|0") {
+    return err("Special number encoding is not supported in JSON");
   }
+  return err("Unknown special number encoding");
 }
 
 inline auto decode_object(std::string_view encoded, glz::generic::array_t const& values, size_t const depth,
