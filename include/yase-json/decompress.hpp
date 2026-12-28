@@ -1,6 +1,8 @@
 #pragma once
 
 #include <expected>
+#include <limits>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>

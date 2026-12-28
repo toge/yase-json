@@ -22,6 +22,18 @@ auto verify_json_equal(std::string_view original, std::string_view result) -> vo
 
 } // namespace
 
+TEST_CASE("FastCompressCrusher const try_uncrush_decompress", "[fast_compress_crusher]") {
+  auto crusher = yase_json::FastCompressCrusher{1};
+  auto const input = R"({"a":1.0,"b":2.0})";
+  auto crushed = crusher.try_compress_crush(input);
+  REQUIRE(crushed);
+
+  auto const& const_crusher = crusher;
+  auto restored = const_crusher.try_uncrush_decompress(*crushed);
+  REQUIRE(restored);
+  verify_json_equal(input, *restored);
+}
+
 TEST_CASE("FastCompressCrusher の基本動作", "[fast_compress_crusher]") {
   SECTION("warmup前のフォールバック出力が try_uncrush_decompress で復元できる") {
     auto crusher = yase_json::FastCompressCrusher{2};

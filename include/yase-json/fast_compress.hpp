@@ -5,6 +5,7 @@
 #include <expected>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -12,7 +13,6 @@
 
 #include "yase-json/compress.hpp"
 #include "yase-json/crush.hpp"
-#include "yase-json/decompress.hpp"
 #include "yase-json/detail/error.hpp"
 
 namespace yase_json {

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <expected>
-#include <iterator>
 #include <string>
 #include <string_view>
 
