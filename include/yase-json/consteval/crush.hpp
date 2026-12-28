@@ -322,7 +322,7 @@ template <FixedString Input>
   if (!string_result) {
     consteval_fail("yase-json: ct::uncrush: invalid UTF-8 input");
   }
-  auto string = std::move(*string_result);
+  auto string = *string_result;
   if (string.empty() || string.back() != u'_') {
     consteval_fail("yase-json: ct::uncrush: missing trailing '_'");
   }
@@ -332,32 +332,35 @@ template <FixedString Input>
     consteval_fail("yase-json: ct::uncrush: multiple delimiters");
   }
 
-  auto const delimiter_pos = string.find(JSON_CRUSH_DELIMITER);
-  auto data = delimiter_pos == std::u16string::npos ? std::move(string) : string.substr(0, delimiter_pos);
-  if (delimiter_pos != std::u16string::npos) {
-    auto const split = std::u16string_view{string}.substr(delimiter_pos + 1);
-    for (auto const replacement : split) {
-      auto const last = data.rfind(replacement);
-      if (last == std::u16string::npos) {
-        consteval_fail("yase-json: ct::uncrush: replacement token not found");
-      }
-      auto const original = data.substr(last + 1);
-      auto const prefix = std::u16string_view{data}.substr(0, last);
-      auto count = size_t{0};
-      for (auto pos = prefix.find(replacement); pos != std::u16string_view::npos;
-           pos = prefix.find(replacement, pos + 1)) {
-        ++count;
-      }
-      if (prefix.size() > kMaxUncrushSize ||
-          (original.size() > 1 && count > (kMaxUncrushSize - prefix.size()) / (original.size() - 1))) {
-        consteval_fail("yase-json: ct::uncrush: output size limit exceeded");
-      }
-      data.resize(last);
-      auto pos = size_t{0};
-      while ((pos = data.find(replacement, pos)) != std::u16string::npos) {
-        data.replace(pos, 1, original);
-        pos += original.size();
-      }
+  auto body = std::u16string_view{string};
+  auto split = std::u16string_view{};
+  if (auto const delimiter_pos = string.rfind(JSON_CRUSH_DELIMITER);
+      delimiter_pos != std::u16string::npos) {
+    body = std::u16string_view{string.data(), delimiter_pos};
+    split = std::u16string_view{string.data() + delimiter_pos + 1, string.size() - delimiter_pos - 1};
+  }
+  auto data = std::u16string{body};
+  for (auto const replacement : split) {
+    auto const last = data.rfind(replacement);
+    if (last == std::u16string::npos) {
+      consteval_fail("yase-json: ct::uncrush: replacement token not found");
+    }
+    auto const original = data.substr(last + 1);
+    auto const prefix = std::u16string_view{data}.substr(0, last);
+    auto count = size_t{0};
+    for (auto pos = prefix.find(replacement); pos != std::u16string_view::npos;
+         pos = prefix.find(replacement, pos + 1)) {
+      ++count;
+    }
+    if (prefix.size() > kMaxUncrushSize ||
+        (original.size() > 1 && count > (kMaxUncrushSize - prefix.size()) / (original.size() - 1))) {
+      consteval_fail("yase-json: ct::uncrush: output size limit exceeded");
+    }
+    data.resize(last);
+    auto pos = size_t{0};
+    while ((pos = data.find(replacement, pos)) != std::u16string::npos) {
+      data.replace(pos, 1, original);
+      pos += original.size();
     }
   }
 
@@ -365,7 +368,7 @@ template <FixedString Input>
   if (!converted) {
     consteval_fail("yase-json: ct::uncrush: invalid UTF-16 input");
   }
-  return std::move(*converted);
+  return *converted;
 }
 
 /**
