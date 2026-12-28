@@ -202,6 +202,51 @@ TEST_CASE("FastCrusher dictionary collision handling (Bug B regression)", "[fast
   }
 }
 
+TEST_CASE("FastCompressor snapshot scope regression", "[fast_compress][regression]") {
+  SECTION("2回目以降の出力に初回データの固有値が残らない") {
+    yase_json::FastCompressor compressor;
+    auto const input1 = R"({"name":"first_secret_value","count":1})";
+    auto const input2 = R"({"name":"second_value","count":22})";
+
+    auto compressed1_result = compressor.try_compress(input1);
+    auto compressed2_result = compressor.try_compress(input2);
+    REQUIRE(compressed1_result);
+    REQUIRE(compressed2_result);
+
+    REQUIRE(compressed2_result->find("first_secret_value") == std::string::npos);
+    verify_json_equal(input1, *yase_json::try_decompress(*compressed1_result));
+    verify_json_equal(input2, *yase_json::try_decompress(*compressed2_result));
+  }
+
+  SECTION("ネストしたオブジェクトを含む同一スキーマ JSON を連続して圧縮・展開できる") {
+    yase_json::FastCompressor compressor;
+    auto const inputs = std::vector<std::string>{
+        R"({"id":1,"nested":{"x":10,"y":20,"inner":{"a":"one","b":true}}})",
+        R"({"id":2,"nested":{"x":30,"y":40,"inner":{"a":"two","b":false}}})",
+        R"({"id":3,"nested":{"x":50,"y":60,"inner":{"a":"three","b":true}}})",
+    };
+
+    for (auto const& input : inputs) {
+      auto compressed_result = compressor.try_compress(input);
+      REQUIRE(compressed_result);
+      auto decompressed_result = yase_json::try_decompress(*compressed_result);
+      REQUIRE(decompressed_result);
+      verify_json_equal(input, *decompressed_result);
+    }
+  }
+
+  SECTION("空オブジェクトを連続して圧縮・展開できる") {
+    yase_json::FastCompressor compressor;
+    for (int i = 0; i < 3; ++i) {
+      auto compressed_result = compressor.try_compress("{}");
+      REQUIRE(compressed_result);
+      auto decompressed_result = yase_json::try_decompress(*compressed_result);
+      REQUIRE(decompressed_result);
+      verify_json_equal("{}", *decompressed_result);
+    }
+  }
+}
+
 TEST_CASE("FastCompressor schema_cache 整合性", "[fast_compress]") {
   yase_json::FastCompressor compressor;
 
