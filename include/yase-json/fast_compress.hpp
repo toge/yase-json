@@ -41,6 +41,12 @@ public:
   /** @brief キャッシュをリセットする（キー集合が変わる場合に呼ぶ） */
   auto reset() noexcept -> void;
 
+  /** @brief 直前の try_compress がキャッシュ済みスキーマを使ったか返す */
+  [[nodiscard]] auto last_schema_hit() const noexcept -> bool { return last_schema_hit_; }
+
+  /** @brief スキーマ学習・リセットごとに増加する世代番号を返す */
+  [[nodiscard]] auto schema_generation() const noexcept -> size_t { return schema_generation_; }
+
   /** @brief 圧縮対象のフィールドを設定する */
   auto set_fields(std::vector<std::string> fields) -> void {
     reset();
@@ -51,7 +57,9 @@ public:
 private:
   detail::CompressionMemory memory_{};
   size_t schema_snapshot_size_{0};
+  size_t schema_generation_{0};
   bool schema_cached_{false};
+  bool last_schema_hit_{false};
   std::vector<std::string> cached_keys_{};
   std::string cached_schema_key_{};
   std::unordered_map<std::string, std::string,
@@ -80,6 +88,7 @@ public:
 // --- FastCompressor 実装 ---
 
 inline auto FastCompressor::try_compress(std::string_view json_str) -> detail::result<std::string> {
+  last_schema_hit_ = false;
   auto data = glz::generic{};
   if (auto const ec = glz::read_json(data, json_str)) {
     return detail::err("Failed to parse JSON: " + glz::format_error(ec, json_str));
@@ -130,6 +139,7 @@ inline auto FastCompressor::try_compress(std::string_view json_str) -> detail::r
   }
 
   // 2回目以降: スナップショット時点の状態に復元してから値部分のみをエンコード
+  last_schema_hit_ = true;
   memory_.values.resize(schema_snapshot_size_);
   memory_.value_cache = snapshot_value_cache_;
   memory_.schema_cache = snapshot_schema_cache_;
@@ -157,7 +167,9 @@ inline auto FastCompressor::reset() noexcept -> void {
   // memory_ の再構築により value_cache / schema_cache を含む全キャッシュをクリアする
   memory_ = detail::CompressionMemory{};
   schema_snapshot_size_ = 0;
+  ++schema_generation_;
   schema_cached_ = false;
+  last_schema_hit_ = false;
   cached_keys_.clear();
   cached_schema_key_.clear();
   snapshot_value_cache_.clear();
