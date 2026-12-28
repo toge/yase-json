@@ -24,6 +24,11 @@ else()
     target_include_directories(all_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR})
     target_compile_features(all_test PRIVATE cxx_std_23)
     target_compile_options(all_test PRIVATE ${YASE_JSON_WARNING_FLAGS})
+    # consteval crush の評価に必要なコンパイラ上限を緩和する
+    target_compile_options(all_test PRIVATE
+        $<$<CXX_COMPILER_ID:GNU>:-fconstexpr-ops-limit=2147483647 -fconstexpr-loop-limit=100000000>
+        $<$<CXX_COMPILER_ID:Clang,AppleClang>:-fconstexpr-steps=100000000>
+        $<$<CXX_COMPILER_ID:MSVC>:/constexpr:steps10000000>)
 
     add_test(NAME all_test COMMAND all_test -r junit)
 endif()

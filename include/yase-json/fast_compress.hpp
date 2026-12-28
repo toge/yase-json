@@ -17,17 +17,9 @@
 #include "yase-json/crush.hpp"
 #include "yase-json/detail/compress_json_compat.hpp"
 #include "yase-json/detail/error.hpp"
+#include "yase-json/fixed_string.hpp"
 
 namespace yase_json {
-
-template<size_t N>
-struct FixedString {
-  char buf[N];
-  constexpr FixedString(char const (&s)[N]) noexcept {
-    for (size_t i = 0; i < N; ++i) buf[i] = s[i];
-  }
-  constexpr operator std::string_view() const noexcept { return {buf, N - 1}; }
-};
 
 /**
  * @brief 同一キー集合のJSONオブジェクトを高速に圧縮するクラス。

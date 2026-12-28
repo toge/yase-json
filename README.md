@@ -156,6 +156,44 @@ int main() {
 }
 ```
 
+### コンパイル時 JSONCrush (NTTP)
+
+JSON 文字列リテラルを NTTP として渡し、コンパイル時に `crush` / `uncrush` できます。
+出力は実行時版 `try_crush()` とバイト一致し、`uncrush` は実行時版と同じ検証を行います。
+
+```cpp
+#include "yase-json/consteval/crush.hpp"
+
+constexpr auto crushed = yase_json::ct::crush<R"({"a":"value","b":"value"})">();
+static_assert(crushed.sv().back() == '_');
+
+constexpr auto restored = yase_json::ct::uncrush<crushed>();
+static_assert(restored.sv() == R"({"a":"value","b":"value"})");
+```
+
+不正な UTF-8 入力や `uncrush` の不正入力はコンパイルエラーになります。`consteval` 評価は
+コンパイラの constexpr 上限（ループ回数・演算数）の影響を受け、大きな JSON では
+コンパイルに失敗したり時間がかかったりすることがあります。必要に応じて以下のような
+フラグを利用側で指定してください。
+
+- GCC: `-fconstexpr-ops-limit=2147483647 -fconstexpr-loop-limit=100000000`
+- Clang: `-fconstexpr-steps=100000000`
+- MSVC: `/constexpr:steps10000000`
+
+実行時ヘッダとは別ファイルなので、NTTP 版を使うファイルだけが include してください。
+
+`frozenchars` のヘッダが include パスに存在する場合（`__has_include` で自動検出）、
+`frozenchars::FrozenString` を NTTP として直接渡すこともできます。
+`frozenchars::literals` の `_fs` リテラルも同様に利用可能です。
+
+```cpp
+using namespace frozenchars::literals;
+constexpr auto crushed = yase_json::ct::crush<R"({"a":"value"})"_fs>();
+```
+
+検出時は `YASE_JSON_HAS_FROZENCHARS` が定義されます。frozenchars がない環境でも
+従来どおり `yase_json::FixedString` または文字列リテラルで利用できます。
+
 ### パイプライン
 
 構造的圧縮と JSONCrush をまとめて行う場合は `yase-json/pipeline.hpp` の
