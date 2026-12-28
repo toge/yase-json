@@ -5,12 +5,12 @@
 ## 実行方法
 
 ```bash
-cmake -B build -S . -DYASE_JSON_BUILD_BENCH=ON
+cmake -B build -S . -DBUILD_BENCH=ON
 cmake --build build
 ./build/benchmark
 ```
 
-`YASE_JSON_BUILD_BENCH=ON` を指定するとベンチマーク用実行ファイルがビルドされます。
+`BUILD_BENCH=ON` を指定するとベンチマーク用実行ファイルがビルドされます。
 （通常のテストには影響しません。）
 
 ## 測定項目

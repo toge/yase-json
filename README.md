@@ -94,17 +94,27 @@ int main() {
 #### 動的選択 (実行時)
 
 ```cpp
+#include "yase-json/fast_compress.hpp"
+
 yase_json::FastCompressor compressor;
 compressor.set_fields({"name", "age"}); // 圧縮対象フィールドを指定
 auto compressed = compressor.try_compress(json_str);
+if (!compressed) {
+  // compressed.error().message にエラー内容が入る
+}
 ```
 
 #### 静的選択 (コンパイル時)
 
 ```cpp
+#include "yase-json/fast_compress.hpp"
+
 // コンパイル時にフィールドを固定して最適化
 yase_json::StaticFastCompressor<"name", "age"> compressor;
 auto compressed = compressor.try_compress(json_str);
+if (!compressed) {
+  // compressed.error().message にエラー内容が入る
+}
 ```
 
 ### JSONCrush (文字列レベルの圧縮)
@@ -122,6 +132,7 @@ URLクエリなどで利用する場合は、JavaScript版と同様に圧縮後�
 
 ```cpp
 #include <iostream>
+#include <string>
 #include "yase-json/crush.hpp"
 
 int main() {
@@ -154,12 +165,20 @@ int main() {
 #include "yase-json/pipeline.hpp"
 
 auto compressed = yase_json::pipeline::try_compress_and_crush(json_str);
+if (!compressed) {
+  std::cerr << "compress failed: " << compressed.error().message << '\n';
+  return 1;
+}
 auto restored = yase_json::pipeline::try_uncrush_and_decompress(*compressed);
+if (!restored) {
+  std::cerr << "decompress failed: " << restored.error().message << '\n';
+  return 1;
+}
 ```
 
 ## 制約と注意
 
-- **自由関数API**: すべての操作は `yase_json::try_compress()` / `try_decompress()` / `try_crush()` / `try_uncrush()` などの自由関数で提供されます。失敗時は例外を送出せず `std::expected` のエラーを返します。
+- **自由関数API**: 状態を持たない基本操作は `yase_json::try_compress()` / `try_decompress()` / `try_crush()` / `try_uncrush()` などの自由関数で提供されます。失敗時は例外を送出せず `std::expected` のエラーを返します。
 - **深さ上限**: 圧縮・展開ともにネスト深さ512で打ち切ります。敵意ある入力によるスタック溢れを防ぐためです。超過時は `std::expected` のエラーが返ります。
 - **U+0001の除去**: `try_crush()` は JSONCrush 仕様に準拠し、入力中の `U+0001` を無言で除去します。
 - **-0の正規化**: `-0.0` は `0` に正規化されます(意味的には等価)。
