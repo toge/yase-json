@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -68,12 +69,19 @@ inline auto to_base62(uint64_t value) -> std::string {
 }
 
 inline auto from_base62(std::string_view encoded) -> result<uint64_t> {
+  if (encoded.empty()) {
+    return err("Empty base62 string");
+  }
   auto value = uint64_t{0};
   for (auto const ch : encoded) {
     if (!valid_table[static_cast<uint8_t>(ch)]) {
       return err("Invalid base62 character: " + std::string{ch});
     }
-    value = value * 62 + decode_table[static_cast<uint8_t>(ch)];
+    auto const digit = static_cast<uint64_t>(decode_table[static_cast<uint8_t>(ch)]);
+    if (value > (std::numeric_limits<uint64_t>::max() - digit) / 62) {
+      return err("Base62 value overflow");
+    }
+    value = value * 62 + digit;
   }
   return value;
 }
@@ -190,9 +198,15 @@ inline auto add_decimal(std::string& digits, uint32_t const addend) -> void {
   }
 }
 
-inline auto base62_to_decimal(std::string_view encoded) -> std::string {
+inline auto base62_to_decimal(std::string_view encoded) -> result<std::string> {
+  if (encoded.empty()) {
+    return err("Empty base62 string");
+  }
   auto digits = std::string{"0"};
   for (auto const ch : encoded) {
+    if (!valid_table[static_cast<uint8_t>(ch)]) {
+      return err("Invalid base62 character: " + std::string{ch});
+    }
     multiply_decimal(digits, 62);
     add_decimal(digits, decode_table[static_cast<uint8_t>(ch)]);
   }
@@ -212,7 +226,7 @@ inline auto int_str_to_s(std::string_view digits) -> std::string {
   return ":" + encoded;
 }
 
-inline auto s_to_int_str(std::string_view encoded) -> std::string {
+inline auto s_to_int_str(std::string_view encoded) -> result<std::string> {
   if (!encoded.empty() && encoded.front() == ':') {
     encoded.remove_prefix(1);
   }
@@ -301,31 +315,60 @@ inline auto num_to_s(double const value) -> result<std::string> {
 }
 
 inline auto s_to_num(std::string_view encoded) -> result<double> {
+  auto negative = false;
   if (!encoded.empty() && encoded.front() == '-') {
-    return s_to_num(encoded.substr(1)).transform([](double const v) { return -v; });
+    negative = true;
+    encoded.remove_prefix(1);
+  }
+  if (encoded.empty()) {
+    return err("Invalid number: missing mantissa");
   }
 
   auto const first_dot = encoded.find('.');
   if (first_dot == std::string_view::npos) {
-    return parse_number(s_to_int_str(encoded));
+    auto int_part = s_to_int_str(encoded);
+    if (!int_part) {
+      return std::unexpected(std::move(int_part).error());
+    }
+    auto parsed = parse_number(*int_part);
+    if (!parsed) {
+      return parsed;
+    }
+    return negative ? -*parsed : *parsed;
   }
 
   auto a = s_to_int_str(encoded.substr(0, first_dot));
+  if (!a) {
+    return std::unexpected(std::move(a).error());
+  }
   auto remainder = encoded.substr(first_dot + 1);
   auto const second_dot = remainder.find('.');
-  auto b = reverse_string(s_to_int_str(remainder.substr(0, second_dot)));
+  auto b = s_to_int_str(remainder.substr(0, second_dot));
+  if (!b) {
+    return std::unexpected(std::move(b).error());
+  }
 
-  auto number = a + "." + b;
+  auto number = *a + "." + reverse_string(*b);
   if (second_dot != std::string_view::npos) {
     auto c = remainder.substr(second_dot + 1);
-    number.push_back('e');
-    if (!c.empty() && c.front() == '-') {
-      number.push_back('-');
-      c.remove_prefix(1);
+    if (c.empty() || c == "-") {
+      return err("Invalid number: missing exponent");
     }
-    number += s_to_int_str(c);
+    auto exponent = s_to_int_str(c.front() == '-' ? c.substr(1) : c);
+    if (!exponent) {
+      return std::unexpected(std::move(exponent).error());
+    }
+    number.push_back('e');
+    if (c.front() == '-') {
+      number.push_back('-');
+    }
+    number += *exponent;
   }
-  return parse_number(number);
+  auto parsed = parse_number(number);
+  if (!parsed) {
+    return parsed;
+  }
+  return negative ? -*parsed : *parsed;
 }
 
 inline auto encode_number(double const value) -> result<std::string> {
