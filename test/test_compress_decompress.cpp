@@ -131,6 +131,31 @@ TEST_CASE("Compressor matches compress-json format", "[compression][compatibilit
   }
 }
 
+TEST_CASE("Schema cache is collision-free for keys containing commas", "[compression][regression]") {
+  auto roundtrip_equal = [](std::string_view json_str) {
+    auto compressed = yase_json::try_compress(json_str);
+    REQUIRE(compressed);
+    auto decompressed = yase_json::try_decompress(*compressed);
+    REQUIRE(decompressed);
+
+    glz::generic orig, dec;
+    REQUIRE(glz::read_json(orig, json_str) == 0);
+    REQUIRE(glz::read_json(dec, *decompressed) == 0);
+    std::string os, ds;
+    REQUIRE(glz::write_json(orig, os) == 0);
+    REQUIRE(glz::write_json(dec, ds) == 0);
+    REQUIRE(os == ds);
+  };
+
+  SECTION("same key count with comma-containing keys") {
+    roundtrip_equal(R"([{"a,b":1,"c":2},{"a":1,"b,c":2}])");
+  }
+
+  SECTION("different key count with comma-containing keys") {
+    roundtrip_equal(R"([{"a,b":1},{"a":1,"b":2}])");
+  }
+}
+
 TEST_CASE("Strings with special prefix survive round-trip (Bug A regression)", "[compression][regression]") {
   auto test_string_value = [&](std::string_view payload) {
     // payload is a JSON string value that looks like internal encoding
