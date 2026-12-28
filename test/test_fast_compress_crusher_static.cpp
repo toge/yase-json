@@ -1,9 +1,13 @@
 
 #include <catch2/catch_all.hpp>
 #include <glaze/glaze.hpp>
+#include <type_traits>
 
 #include "yase-json/fast_compress_crusher.hpp"
 #include "yase-json/decompress.hpp"
+
+static_assert(!std::is_convertible_v<yase_json::StaticFastCompressCrusher<"name">*,
+                                      yase_json::FastCompressCrusher*>);
 
 TEST_CASE("StaticFastCompressCrusher のフィールド選択", "[fast_compress_crusher]") {
   SECTION("指定フィールドのみが圧縮・復元される") {

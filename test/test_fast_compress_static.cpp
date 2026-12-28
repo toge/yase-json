@@ -1,6 +1,12 @@
 
 #include <catch2/catch_all.hpp>
+#include <string>
+#include <type_traits>
+
 #include "yase-json/fast_compress.hpp"
+
+static_assert(!std::is_convertible_v<yase_json::StaticFastCompressor<"name">*,
+                                      yase_json::FastCompressor*>);
 
 TEST_CASE("StaticFastCompressor のフィールド選択", "[fast_compress]") {
   yase_json::StaticFastCompressor<"name", "age"> compressor;

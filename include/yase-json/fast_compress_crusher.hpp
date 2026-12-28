@@ -73,12 +73,17 @@ private:
 };
 
 template<FixedString... Fields>
-class StaticFastCompressCrusher : public FastCompressCrusher {
+class StaticFastCompressCrusher : private FastCompressCrusher {
 public:
   explicit StaticFastCompressCrusher(std::size_t const warmup_threshold = 2)
     : FastCompressCrusher(warmup_threshold) {
     set_fields({std::string(Fields)...});
   }
+
+  using FastCompressCrusher::try_compress_crush;
+  using FastCompressCrusher::try_uncrush_decompress;
+  using FastCompressCrusher::dictionary_ready;
+  using FastCompressCrusher::reset;
 };
 
 // --- FastCompressCrusher 実装 ---
