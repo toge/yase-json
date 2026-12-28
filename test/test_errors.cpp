@@ -242,3 +242,23 @@ TEST_CASE("try_uncrush rejects malformed input and expansion bombs", "[error][cr
     REQUIRE(result.error().message.find("size limit") != std::string::npos);
   }
 }
+
+TEST_CASE("Decompression limits cumulative string bytes for shared DAG strings", "[error][decompress]") {
+  SECTION("large string shared many times is rejected by byte limit") {
+    auto const big = std::string(256 * 1024, 'X');
+    auto const ref_count = 260;
+    auto array_encoded = std::string{"a"};
+    for (int i = 0; i < ref_count; ++i) {
+      array_encoded += "|0";
+    }
+    auto compressed = std::string{"[[\"s|"};
+    compressed += big;
+    compressed += "\",\"";
+    compressed += array_encoded;
+    compressed += "\"],\"1\"]";
+
+    auto result = yase_json::try_decompress(compressed);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message.find("byte limit") != std::string::npos);
+  }
+}
