@@ -27,6 +27,7 @@ using yase_json::detail::greedy_non_overlapping_count;
 using yase_json::detail::has_unmatched_surrogate;
 using yase_json::detail::json_crush_swap;
 using yase_json::detail::kMaxUncrushSize;
+using yase_json::detail::replace_all;
 using yase_json::detail::replace_all_with_char;
 using yase_json::detail::replacement_characters_utf16;
 using yase_json::detail::to_basic_string;
@@ -339,7 +340,7 @@ template <FixedString Input>
     body = std::u16string_view{string.data(), delimiter_pos};
     split = std::u16string_view{string.data() + delimiter_pos + 1, string.size() - delimiter_pos - 1};
   }
-  auto data = std::u16string{body};
+  auto data = to_basic_string(body);
   for (auto const replacement : split) {
     auto const last = data.rfind(replacement);
     if (last == std::u16string::npos) {
@@ -357,11 +358,8 @@ template <FixedString Input>
       consteval_fail("yase-json: ct::uncrush: output size limit exceeded");
     }
     data.resize(last);
-    auto pos = size_t{0};
-    while ((pos = data.find(replacement, pos)) != std::u16string::npos) {
-      data.replace(pos, 1, original);
-      pos += original.size();
-    }
+    data = replace_all<char16_t>(
+      data, std::u16string_view{&replacement, 1}, original);
   }
 
   auto converted = utf16_to_utf8(json_crush_swap(data, false));
