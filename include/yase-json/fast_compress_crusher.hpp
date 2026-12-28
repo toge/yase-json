@@ -1,9 +1,14 @@
 #pragma once
 
+#include <cstddef>
 #include <expected>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
+#include "yase-json/crush.hpp"
+#include "yase-json/decompress.hpp"
 #include "yase-json/detail/error.hpp"
 #include "yase-json/fast_compress.hpp"
 
@@ -37,7 +42,7 @@ public:
    * @param crushed compress_crush() の出力
    * @return 元の JSON と意味的に等価な JSON 文字列
    */
-  [[nodiscard]] auto try_uncrush_decompress(std::string_view crushed) -> Result<std::string>;
+  [[nodiscard]] auto try_uncrush_decompress(std::string_view crushed) const -> Result<std::string>;
 
   /**
    * @brief 圧縮対象のフィールドを設定する
@@ -113,7 +118,7 @@ inline auto FastCompressCrusher::try_compress_crush(std::string_view json_str) -
   return fast_crusher_.try_crush(compressed);
 }
 
-inline auto FastCompressCrusher::try_uncrush_decompress(std::string_view crushed) -> Result<std::string> {
+inline auto FastCompressCrusher::try_uncrush_decompress(std::string_view crushed) const -> Result<std::string> {
   auto uncrushed_result = yase_json::try_uncrush(crushed);
   if (!uncrushed_result) {
     return std::unexpected(std::move(uncrushed_result).error());
