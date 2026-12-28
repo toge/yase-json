@@ -292,7 +292,7 @@ inline auto FastCrusher::apply_dictionary(std::u16string string) const -> detail
 
   // 辞書の各エントリを順に適用。置換文字が入力に自然に含まれる場合は
   // uncrush の区切り文字と衝突して復元が破損するため、そのエントリをスキップする
-  // ponytail: per-entry skip keeps correctness; full fallback if throughput matters
+  // 復元可能性を優先してエントリ単位でスキップする。
   for (auto const& entry : dictionary_) {
     if (string.find(entry.replacement_char) != std::u16string::npos) {
       continue;

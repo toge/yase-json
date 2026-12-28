@@ -165,8 +165,8 @@ auto const encoded_uri_length = [](std::u16string_view const input) noexcept -> 
   int64_t length = 0;
   for (size_t i = 0; i < input.size(); ++i) {
     char32_t cp = input[i];
-    // ponytail: 入力は常にペア済み UTF-16 (utf8_to_utf16 生成 + 非ペア候補は除外済み)。
-    // 非ペアは 1 文字として概算する。精緻化が必要なら候補選択の閾値がずれる前に修正。
+    // 入力は通常ペア済み UTF-16 (utf8_to_utf16 生成 + 非ペア候補は除外済み)。
+    // 非ペアは 1 文字として概算する。
     if (i + 1 < input.size() && is_high_surrogate(input[i]) && is_low_surrogate(input[i + 1])) {
       cp = 0x10000 + ((static_cast<char32_t>(input[i] - 0xD800) << 10) | (input[i + 1] - 0xDC00));
       ++i;
