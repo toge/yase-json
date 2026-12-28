@@ -5,12 +5,12 @@
 ## 実行方法
 
 ```bash
-cmake -B build -S . -DBUILD_BENCH=ON
+cmake -B build -S . -DYASE_JSON_BUILD_BENCH=ON
 cmake --build build
-./build/test/benchmark
+./build/benchmark
 ```
 
-`BUILD_BENCH=ON` を指定するとベンチマーク用実行ファイルがビルドされます。
+`YASE_JSON_BUILD_BENCH=ON` を指定するとベンチマーク用実行ファイルがビルドされます。
 （通常のテストには影響しません。）
 
 ## 測定項目
@@ -20,7 +20,7 @@ cmake --build build
 | 項目 | 説明 |
 |---|---|
 | Original | 圧縮前のJSONサイズ |
-| Compressed | `Compressor` による圧縮後のサイズ |
+| Compressed | `try_compress()` による圧縮後のサイズ |
 | Ratio | 圧縮率 (Compressed / Original) |
 | Compress | 圧縮にかかった時間 (平均) |
 | Decompress | 伸長にかかった時間 (平均) |
@@ -52,7 +52,6 @@ cmake --build build
 
 ## 補足
 
-- Compressor/Decompressor は1回目の呼び出しでキャッシュを構築し、
-  2回目以降の結果を計測しています（初回は warm-up として扱う）。
+- `try_compress()` / `try_decompress()` はウォームアップ呼び出しを行ったうえで計測しています。
 - カッコ内の Iter は計測に使用したイテレーション回数です。
 - 1000回未満のデータはテーブル総時間が適切な範囲に収まるよう調整しています。
