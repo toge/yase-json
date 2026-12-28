@@ -36,7 +36,7 @@ struct FixedString {
 class FastCompressor {
 public:
   /** @brief 圧縮する。初回呼び出し時にスキーマを学習する。 */
-  auto try_compress(std::string_view json_str) -> detail::result<std::string>;
+  [[nodiscard]] auto try_compress(std::string_view json_str) -> Result<std::string>;
 
   /** @brief キャッシュをリセットする（キー集合が変わる場合に呼ぶ） */
   auto reset() noexcept -> void;
@@ -87,7 +87,7 @@ public:
 
 // --- FastCompressor 実装 ---
 
-inline auto FastCompressor::try_compress(std::string_view json_str) -> detail::result<std::string> {
+inline auto FastCompressor::try_compress(std::string_view json_str) -> Result<std::string> {
   last_schema_hit_ = false;
   auto data = glz::generic{};
   if (auto const ec = glz::read_json(data, json_str)) {
@@ -153,7 +153,7 @@ inline auto FastCompressor::encode_object(glz::generic::object_t const& object) 
   for (auto const& [key, child] : object) {
     std::ignore = key;
     encoded.push_back('|');
-    auto const value_key = memory_.add_value(child);
+    auto value_key = memory_.add_value(child);
     if (!value_key) {
       return std::unexpected(std::move(value_key).error());
     }
@@ -204,10 +204,10 @@ public:
   auto warm_up(std::string_view template_json) -> void;
 
   /** @brief crush する。warm_up() 済みか初回呼び出し後は辞書を再利用する。 */
-  auto try_crush(std::string_view input) -> detail::result<std::string>;
+  [[nodiscard]] auto try_crush(std::string_view input) -> Result<std::string>;
 
   /** @brief 通常の try_uncrush() に委譲する（互換性のためメンバ関数として提供） */
-  [[nodiscard]] auto try_uncrush(std::string_view input) const -> detail::result<std::string>;
+  [[nodiscard]] auto try_uncrush(std::string_view input) const -> Result<std::string>;
 
   /** @brief 辞書キャッシュをリセットする */
   auto reset() noexcept -> void;
@@ -236,7 +236,7 @@ inline auto FastCrusher::warm_up(std::string_view template_json) -> void {
   build_dictionary(template_json);
 }
 
-inline auto FastCrusher::try_crush(std::string_view input) -> detail::result<std::string> {
+inline auto FastCrusher::try_crush(std::string_view input) -> Result<std::string> {
   if (!dictionary_built_) {
     build_dictionary(input);
   }
@@ -255,7 +255,7 @@ inline auto FastCrusher::try_crush(std::string_view input) -> detail::result<std
   return apply_dictionary(std::move(string));
 }
 
-inline auto FastCrusher::try_uncrush(std::string_view input) const -> detail::result<std::string> {
+inline auto FastCrusher::try_uncrush(std::string_view input) const -> Result<std::string> {
   return yase_json::try_uncrush(input);
 }
 

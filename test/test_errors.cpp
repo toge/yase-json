@@ -1,10 +1,14 @@
 #include <catch2/catch_all.hpp>
 #include <glaze/glaze.hpp>
+#include <type_traits>
 #include <vector>
 
 #include "yase-json/compress.hpp"
 #include "yase-json/decompress.hpp"
 #include "yase-json/crush.hpp"
+
+static_assert(std::is_same_v<yase_json::Error, yase_json::detail::error>);
+static_assert(std::is_same_v<yase_json::Result<std::string>, yase_json::detail::result<std::string>>);
 
 TEST_CASE("Decompressor rejects malformed inputs", "[error][decompress]") {
   SECTION("invalid JSON") {
