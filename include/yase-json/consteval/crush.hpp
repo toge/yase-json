@@ -383,7 +383,8 @@ template <FixedString Input>
  */
 template <FixedString Input>
 [[nodiscard]] consteval auto uncrushed_size() -> size_t {
-  return uncrush_to_string(Input.sv()).size() + 1;
+  auto const result = uncrush_to_string(Input.sv());
+  return result.size() + 1;
 }
 
 } // namespace detail
