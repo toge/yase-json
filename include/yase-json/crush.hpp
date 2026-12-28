@@ -21,6 +21,7 @@ namespace yase_json {
 namespace detail {
 
 inline constexpr auto JSON_CRUSH_DELIMITER = char16_t{u'\x0001'};
+inline constexpr auto kMaxUncrushSize = size_t{64 * 1024 * 1024};
 
 struct JSCrushResult {
   std::u16string crushed;
@@ -529,17 +530,59 @@ inline constexpr auto js_crush_utf16 = [](std::u16string string, int64_t const m
     return std::unexpected(std::move(string_result).error());
   }
   auto string = std::move(*string_result);
-  if (!string.empty()) string.pop_back();
-  auto parts = detail::split_on_char(std::u16string_view{string}, detail::JSON_CRUSH_DELIMITER);
-  auto uncrushed = parts.empty() ? std::u16string{} : parts.front();
-  if (parts.size() > 1) {
-    for (auto const replacement : parts[1]) {
-      auto split_array = detail::split_on_char(std::u16string_view{uncrushed}, replacement);
-      auto const original = split_array.empty() ? std::u16string{} : split_array.back();
-      if (!split_array.empty()) split_array.pop_back();
-      uncrushed = detail::join_strings(split_array, std::u16string_view{original});
+  if (string.empty() || string.back() != u'_') {
+    return detail::err("Invalid crushed input: missing trailing '_'");
+  }
+  string.pop_back();
+
+  if (std::count(string.begin(), string.end(), detail::JSON_CRUSH_DELIMITER) > 1) {
+    return detail::err("Invalid crushed input: multiple delimiters");
+  }
+
+  auto const delimiter_pos = string.find(detail::JSON_CRUSH_DELIMITER);
+  auto uncrushed = delimiter_pos == std::u16string::npos
+                     ? std::move(string)
+                     : string.substr(0, delimiter_pos);
+  if (delimiter_pos != std::u16string::npos) {
+    for (auto const replacement : std::u16string_view{string}.substr(delimiter_pos + 1)) {
+      auto const last = uncrushed.rfind(replacement);
+      if (last == std::u16string::npos) {
+        return detail::err("Invalid crushed input: replacement token not found");
+      }
+
+      auto const original = std::u16string_view{uncrushed}.substr(last + 1);
+      auto const prefix = std::u16string_view{uncrushed}.substr(0, last);
+      auto count = size_t{0};
+      for (auto pos = prefix.find(replacement); pos != std::u16string_view::npos;
+           pos = prefix.find(replacement, pos + 1)) {
+        ++count;
+      }
+
+      if (prefix.size() > detail::kMaxUncrushSize ||
+          (original.size() > 1 &&
+           count > (detail::kMaxUncrushSize - prefix.size()) / (original.size() - 1))) {
+        return detail::err("Uncrush output size limit exceeded");
+      }
+      auto const new_size = original.empty()
+                              ? prefix.size() - count
+                              : prefix.size() + count * (original.size() - 1);
+
+      auto rebuilt = std::u16string{};
+      rebuilt.reserve(new_size);
+      auto pos = size_t{0};
+      for (size_t i = 0; i < count; ++i) {
+        auto const found = uncrushed.find(replacement, pos);
+        rebuilt.append(uncrushed, pos, found - pos);
+        if (!original.empty()) {
+          rebuilt.append(original.data(), original.size());
+        }
+        pos = found + 1;
+      }
+      rebuilt.append(uncrushed, pos, last - pos);
+      uncrushed = std::move(rebuilt);
     }
   }
+
   return detail::utf16_to_utf8(detail::json_crush_swap(uncrushed, false));
 }
 

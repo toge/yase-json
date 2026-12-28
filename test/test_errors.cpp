@@ -201,3 +201,44 @@ TEST_CASE("crush/uncrush edge cases", "[error][crush]") {
     REQUIRE(pair_result.error().message == "Invalid UTF-16");
   }
 }
+
+TEST_CASE("try_uncrush rejects malformed input and expansion bombs", "[error][crush]") {
+  SECTION("empty input and missing trailing underscore are rejected") {
+    auto empty = yase_json::try_uncrush("");
+    REQUIRE_FALSE(empty);
+    REQUIRE(empty.error().message.find("trailing") != std::string::npos);
+
+    auto missing = yase_json::try_uncrush("abc");
+    REQUIRE_FALSE(missing);
+    REQUIRE(missing.error().message.find("trailing") != std::string::npos);
+  }
+
+  SECTION("multiple delimiters are rejected") {
+    auto input = std::string{"a"};
+    input.push_back('\x01');
+    input += "b";
+    input.push_back('\x01');
+    input += "c_";
+    auto result = yase_json::try_uncrush(input);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message.find("delimiter") != std::string::npos);
+  }
+
+  SECTION("replacement token missing from body is rejected") {
+    auto input = std::string{"body"};
+    input.push_back('\x01');
+    input += "x_";
+    auto result = yase_json::try_uncrush(input);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message.find("replacement token") != std::string::npos);
+  }
+
+  SECTION("expansion beyond output size limit is rejected") {
+    auto input = std::string(1000, 'a') + std::string(70000, 'X');
+    input.push_back('\x01');
+    input += "a_";
+    auto result = yase_json::try_uncrush(input);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message.find("size limit") != std::string::npos);
+  }
+}
