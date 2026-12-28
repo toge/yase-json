@@ -55,6 +55,47 @@ TEST_CASE("Decompressor rejects malformed inputs", "[error][decompress]") {
     REQUIRE(result.error().message.find("Unknown special number") != std::string::npos);
   }
 
+  SECTION("malformed number encodings are rejected") {
+    for (auto const* bad : {
+           R"([["n|--1"],"0"])",
+           R"([["n|"],"0"])",
+           R"([["n|-"],"0"])",
+           R"([["n|1."],"0"])",
+           R"([["n|.1"],"0"])",
+           R"([["n|1.2.3."],"0"])",
+         }) {
+      auto result = yase_json::try_decompress(bad);
+      REQUIRE_FALSE(result);
+    }
+  }
+
+  SECTION("deeply repeated minus signs are rejected without recursion") {
+    auto encoded = std::string{"n|"} + std::string(4096, '-') + "1";
+    auto compressed = std::string{"[[\""} + encoded + R"("],"0"])";
+    auto result = yase_json::try_decompress(compressed);
+    REQUIRE_FALSE(result);
+  }
+
+  SECTION("invalid base62 characters in numbers are rejected") {
+    auto result = yase_json::try_decompress(R"([["n|!!!"],"0"])");
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message.find("Invalid base62") != std::string::npos);
+  }
+
+  SECTION("empty and overflowing base62 keys are rejected") {
+    auto const empty = yase_json::detail::from_base62("");
+    REQUIRE_FALSE(empty);
+
+    auto const long_key = std::string(100, 'z');
+    auto const overflow = yase_json::detail::from_base62(long_key);
+    REQUIRE_FALSE(overflow);
+    REQUIRE(overflow.error().message.find("overflow") != std::string::npos);
+
+    auto const compressed = std::string{R"([["s|ok"],")"} + long_key + R"("])";
+    auto result = yase_json::try_decompress(compressed);
+    REQUIRE_FALSE(result);
+  }
+
 }
 
 TEST_CASE("Compressor rejects invalid input", "[error][compress]") {
