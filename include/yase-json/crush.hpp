@@ -8,7 +8,6 @@
 #include <ranges>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -23,15 +22,13 @@ namespace detail {
 
 auto constexpr JSON_CRUSH_DELIMITER = char16_t{u'\x0001'};
 
-template <typename CharT>
 struct JSCrushResult {
-  std::basic_string<CharT> crushed;
-  std::basic_string<CharT> split;
+  std::u16string crushed;
+  std::u16string split;
 };
 
-template <typename CharT>
 struct OrderedCandidate {
-  std::basic_string<CharT> value;
+  std::u16string value;
   int64_t count = 0;
   int64_t encoded_length = 0;
 };
@@ -281,10 +278,9 @@ auto const json_crush_swap = [](std::u16string_view const input, bool const forw
   return string;
 };
 
-template <typename CharT>
 class RollingHash {
 public:
-  explicit RollingHash(std::basic_string_view<CharT> const input) {
+  explicit RollingHash(std::u16string_view const input) {
     prefix_.resize(input.size() + 1);
     powers_.resize(input.size() + 1);
     prefix_[0] = 0;
@@ -297,14 +293,14 @@ public:
   [[nodiscard]] auto slice(size_t const pos, size_t const length) const noexcept -> uint64_t {
     return prefix_[pos + length] - prefix_[pos] * powers_[length];
   }
-  static auto hash(std::basic_string_view<CharT> const input) noexcept -> uint64_t {
+  static auto hash(std::u16string_view const input) noexcept -> uint64_t {
     uint64_t v = 0;
     for (auto const ch : input) v = v * kBase + code_unit(ch);
     return v;
   }
 private:
-  static auto code_unit(CharT const v) noexcept -> uint64_t {
-    return static_cast<uint64_t>(static_cast<std::make_unsigned_t<CharT>>(v)) + 1;
+  static auto code_unit(char16_t const v) noexcept -> uint64_t {
+    return static_cast<uint64_t>(v) + 1;
   }
   static constexpr auto kBase = uint64_t{11400714819323198485ull};
   std::vector<uint64_t> prefix_;
@@ -343,14 +339,13 @@ inline constexpr auto replacement_characters_utf16 = [] {
   return chars;
 }();
 
-template <typename CharT>
-auto build_initial_candidates(std::basic_string_view<CharT> const string, int64_t const max_len) {
-  std::vector<OrderedCandidate<CharT>> candidates;
+inline auto build_initial_candidates(std::u16string_view const string, int64_t const max_len) {
+  std::vector<OrderedCandidate> candidates;
   if (string.size() < 2) return candidates;
 
   // To avoid O(N*L) string creations, we can use RollingHash to find repeats quickly.
   // But to match official JSONCrush's tie-breaking/order, we iterate in order of encounter.
-  RollingHash<CharT> const hasher(string);
+  RollingHash const hasher(string);
   struct PairHash {
     auto operator()(std::pair<uint64_t, size_t> const& p) const noexcept -> std::size_t {
       auto seed = p.first;
@@ -369,7 +364,7 @@ auto build_initial_candidates(std::basic_string_view<CharT> const string, int64_
     }
   }
 
-  std::unordered_set<std::basic_string_view<CharT>> processed;
+  std::unordered_set<std::u16string_view> processed;
   for (size_t i = 0; i < string.size(); ++i) {
     for (size_t len = 2; len < static_cast<size_t>(max_len) && i + len <= string.size(); ++len) {
       auto sub = string.substr(i, len);
@@ -377,34 +372,34 @@ auto build_initial_candidates(std::basic_string_view<CharT> const string, int64_
 
       auto const h = hasher.slice(i, len);
       auto& positions = buckets[{h, len}];
+      if (positions.size() <= 1) continue;
 
-      // Verify actual string match if hash matches multiple potential substrings
-      if (positions.size() > 1 && positions[0] == i) {
-        if constexpr (std::is_same_v<CharT, char16_t>) { if (has_unmatched_surrogate(sub)) continue; }
-
-        // Check if this is the first occurrence we've seen for this content
-        // In most cases, we only have one string per hash bucket if we use a good hash.
-        // For brevity and speed, we assume few collisions.
-
-        int64_t count = greedy_non_overlapping_count(positions, len);
-
-        if (count > 1) {
-          candidates.push_back({std::basic_string<CharT>(sub), count, encoded_uri_length(std::u16string_view(sub.data(), sub.size()))});
+      std::vector<size_t> matching;
+      matching.reserve(positions.size());
+      for (auto const pos : positions) {
+        if (string.substr(pos, len) == sub) {
+          matching.push_back(pos);
         }
-        processed.insert(sub);
       }
+      if (matching.size() <= 1) continue;
+      if (has_unmatched_surrogate(sub)) continue;
+
+      int64_t count = greedy_non_overlapping_count(matching, len);
+      if (count > 1) {
+        candidates.push_back({std::u16string(sub), count, encoded_uri_length(sub)});
+      }
+      processed.insert(sub);
     }
   }
   return candidates;
 }
 
-template <typename CharT>
-auto count_candidates(std::basic_string_view<CharT> const string, std::vector<OrderedCandidate<CharT>>& candidates) {
+inline auto count_candidates(std::u16string_view const string, std::vector<OrderedCandidate>& candidates) {
   if (candidates.empty()) return;
   for (auto& c : candidates) {
     std::vector<size_t> positions;
     size_t pos = string.find(c.value);
-    while (pos != std::basic_string_view<CharT>::npos) {
+    while (pos != std::u16string_view::npos) {
       positions.push_back(pos);
       pos = string.find(c.value, pos + 1);
     }
@@ -415,9 +410,9 @@ auto count_candidates(std::basic_string_view<CharT> const string, std::vector<Or
 
 template <typename OnReplacement>
 auto run_greedy_loop(std::u16string string, int64_t const max_len, OnReplacement&& on_replacement)
-  -> JSCrushResult<char16_t> {
+  -> JSCrushResult {
   auto split_string = std::u16string{};
-  auto candidates = build_initial_candidates<char16_t>(string, max_len);
+  auto candidates = build_initial_candidates(string, max_len);
   auto replace_pos = static_cast<int>(replacement_characters_utf16.size());
 
   while (true) {
@@ -470,7 +465,7 @@ auto run_greedy_loop(std::u16string string, int64_t const max_len, OnReplacement
     string.append(best_sub);
     split_string.insert(split_string.begin(), replace_char);
 
-    auto next_cands = std::vector<OrderedCandidate<char16_t>>{};
+    auto next_cands = std::vector<OrderedCandidate>{};
     auto seen = std::unordered_map<std::u16string, size_t>{};
     for (auto& c : candidates) {
       auto rewritten = replace_all_with_char<char16_t>(c.value, best_sub, replace_char);
@@ -483,7 +478,7 @@ auto run_greedy_loop(std::u16string string, int64_t const max_len, OnReplacement
       }
     }
     candidates = std::move(next_cands);
-    count_candidates<char16_t>(string, candidates);
+    count_candidates(string, candidates);
   }
   return {std::move(string), std::move(split_string)};
 }
