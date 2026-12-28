@@ -361,11 +361,10 @@ struct CompressionMemory {
 
   auto get_schema(std::vector<std::string> const& keys) -> std::string {
     auto signature = std::string{};
-    for (auto const index : std::views::iota(size_t{0}, keys.size())) {
-      if (index != 0) {
-        signature.push_back(',');
-      }
-      signature += keys[index];
+    for (auto const& key : keys) {
+      signature += std::to_string(key.size());
+      signature.push_back(':');
+      signature += key;
     }
 
     if (auto const it = schema_cache.find(std::string_view{signature}); it != schema_cache.end()) {
