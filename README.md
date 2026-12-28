@@ -194,6 +194,34 @@ constexpr auto crushed = yase_json::ct::crush<R"({"a":"value"})"_fs>();
 検出時は `YASE_JSON_HAS_FROZENCHARS` が定義されます。frozenchars がない環境でも
 従来どおり `yase_json::FixedString` または文字列リテラルで利用できます。
 
+### コンパイル時 構造圧縮 (NTTP)
+
+`yase-json/consteval/compress.hpp` を include すると、JSON の構造圧縮をコンパイル時に
+実行できます（NTTP 版を使うファイルだけが include してください）。
+
+```cpp
+#include "yase-json/consteval/compress.hpp"
+
+constexpr auto compressed =
+  yase_json::ct::compress<R"({"a":1,"b":[2,3]})">();
+static_assert(compressed.sv() == R"([["a","b","a|0|1","n|1","n|2","n|3","a|4|5","o|2|3|6"],"7"])");
+
+constexpr auto restored = yase_json::ct::decompress<compressed>();
+static_assert(restored.sv() == R"({"a":1,"b":[2,3]})");
+```
+
+- `ct::compress()` の出力は実行時 `try_decompress()` で復元できる compress-json 互換形式です。
+  数値の文字列表現は実行時版と完全一致しないことがありますが、復元後は意味的に等価です。
+- `ct::decompress()` は実行時 `try_compress()` の出力と `ct::compress()` の出力の両方を受け付けます。
+  検証仕様は実行時 `try_decompress()` と同じです（Base62 検証、深さ上限、ノード数・累計バイト上限、
+  特殊数値の拒否など）。
+- 不正な UTF-8、不正な JSON、不正な圧縮形式はコンパイルエラーになります。
+- 入力には `yase_json::FixedString` または文字列リテラルを渡します。`frozenchars` がある環境では
+  `frozenchars::FrozenString` / `_fs` リテラルも NTTP として直接指定できます。
+- `consteval` 評価はコンパイラの constexpr 上限の影響を受けるため、上の JSONCrush 節に記載した
+  GCC / Clang / MSVC のフラグを必要に応じて利用してください。深いネスト（最大512）を扱う場合は
+  `-fconstexpr-depth` の引き上げが必要になることもあります。
+
 ### パイプライン
 
 構造的圧縮と JSONCrush をまとめて行う場合は `yase-json/pipeline.hpp` の

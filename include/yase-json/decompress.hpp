@@ -12,6 +12,7 @@
 
 #include "yase-json/detail/compress_json_compat.hpp"
 #include "yase-json/detail/error.hpp"
+#include "yase-json/detail/json_compress_common.hpp"
 
 namespace yase_json::detail {
 
@@ -21,9 +22,6 @@ auto make_node(T&& v) -> glz::generic {
   node = std::forward<T>(v);
   return node;
 }
-
-inline constexpr auto kMaxDecompressedNodes = size_t{1'000'000};
-inline constexpr auto kMaxDecompressedBytes = size_t{64 * 1024 * 1024};
 
 inline auto decode(std::string_view key, glz::generic::array_t const& values, size_t const depth,
                    size_t& node_count, size_t& byte_count) -> result<glz::generic>;
