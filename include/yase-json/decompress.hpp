@@ -20,10 +20,13 @@ auto make_node(T&& v) -> glz::generic {
   return node;
 }
 
-inline auto decode(std::string_view key, glz::generic::array_t const& values, size_t const depth) -> result<glz::generic>;
+inline constexpr auto kMaxDecompressedNodes = size_t{1'000'000};
 
-inline auto decode_array(std::string_view encoded, glz::generic::array_t const& values, size_t const depth)
-  -> result<glz::generic> {
+inline auto decode(std::string_view key, glz::generic::array_t const& values, size_t const depth,
+                   size_t& node_count) -> result<glz::generic>;
+
+inline auto decode_array(std::string_view encoded, glz::generic::array_t const& values, size_t const depth,
+                         size_t& node_count) -> result<glz::generic> {
   if (encoded == "a|") {
     return make_node(glz::generic::array_t{});
   }
@@ -32,7 +35,7 @@ inline auto decode_array(std::string_view encoded, glz::generic::array_t const& 
   auto array = glz::generic::array_t{};
   array.reserve(parts.size() - 1);
   for (auto const index : std::views::iota(size_t{1}, parts.size())) {
-    auto node = decode(parts[index], values, depth);
+    auto node = decode(parts[index], values, depth, node_count);
     if (!node) {
       return node;
     }
@@ -69,8 +72,8 @@ inline auto decode_special_number(std::string_view encoded) -> result<glz::gener
   }
 }
 
-inline auto decode_object(std::string_view encoded, glz::generic::array_t const& values, size_t const depth)
-  -> result<glz::generic> {
+inline auto decode_object(std::string_view encoded, glz::generic::array_t const& values, size_t const depth,
+                          size_t& node_count) -> result<glz::generic> {
   if (encoded == "o|") {
     return make_node(glz::generic::object_t{});
   }
@@ -80,7 +83,7 @@ inline auto decode_object(std::string_view encoded, glz::generic::array_t const&
     return err("Object encoding is malformed");
   }
 
-  auto decoded_keys = decode(parts[1], values, depth);
+  auto decoded_keys = decode(parts[1], values, depth, node_count);
   if (!decoded_keys) {
     return decoded_keys;
   }
@@ -106,7 +109,7 @@ inline auto decode_object(std::string_view encoded, glz::generic::array_t const&
 
   auto object = glz::generic::object_t{};
   for (auto const index : std::views::iota(size_t{0}, keys.size())) {
-    auto node = decode(parts[index + 2], values, depth);
+    auto node = decode(parts[index + 2], values, depth, node_count);
     if (!node) {
       return node;
     }
@@ -116,9 +119,13 @@ inline auto decode_object(std::string_view encoded, glz::generic::array_t const&
   return make_node(std::move(object));
 }
 
-inline auto decode(std::string_view key, glz::generic::array_t const& values, size_t const depth) -> result<glz::generic> {
+inline auto decode(std::string_view key, glz::generic::array_t const& values, size_t const depth,
+                   size_t& node_count) -> result<glz::generic> {
   if (depth > kMaxDepth) {
     return err("Decompression depth limit exceeded");
+  }
+  if (++node_count > kMaxDecompressedNodes) {
+    return err("Decompression node limit exceeded");
   }
   if (key.empty() || key == "_") {
     return make_node(nullptr);
@@ -141,7 +148,7 @@ inline auto decode(std::string_view key, glz::generic::array_t const& values, si
   if (encoded.size() > 1 && encoded[1] == '|') {
     switch (encoded[0]) {
       case 'a':
-        return decode_array(encoded, values, depth + 1);
+        return decode_array(encoded, values, depth + 1, node_count);
       case 'b':
         return decode_bool(encoded);
       case 'n':
@@ -149,7 +156,7 @@ inline auto decode(std::string_view key, glz::generic::array_t const& values, si
       case 'N':
         return decode_special_number(encoded);
       case 'o':
-        return decode_object(encoded, values, depth + 1);
+        return decode_object(encoded, values, depth + 1, node_count);
       case 's':
         return make_node(encoded.substr(2));
       default:
@@ -186,7 +193,8 @@ inline auto try_decompress(std::string_view compressed_json_str) -> detail::resu
   }
 
   auto const& values = root[0].get<glz::generic::array_t>();
-  auto result = detail::decode(root[1].get<std::string>(), values, 0);
+  auto node_count = size_t{0};
+  auto result = detail::decode(root[1].get<std::string>(), values, 0, node_count);
   if (!result) {
     return std::unexpected(std::move(result).error());
   }
