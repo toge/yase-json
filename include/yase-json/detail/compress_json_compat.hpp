@@ -376,14 +376,8 @@ inline auto s_to_num(std::string_view encoded) -> result<double> {
 }
 
 inline auto encode_number(double const value) -> result<std::string> {
-  if (value == std::numeric_limits<double>::infinity()) {
-    return std::string{"N|+"};
-  }
-  if (value == -std::numeric_limits<double>::infinity()) {
-    return std::string{"N|-"};
-  }
-  if (std::isnan(value)) {
-    return std::string{"N|0"};
+  if (!std::isfinite(value)) {
+    return err("Non-finite numbers are not supported in JSON");
   }
   return num_to_s(value).transform([](std::string const& s) { return "n|" + s; });
 }
