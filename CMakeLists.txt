@@ -1,30 +1,17 @@
 cmake_minimum_required(VERSION 3.25)
-project(yase-json LANGUAGES CXX)
+project(yase-json VERSION 0.1.0 LANGUAGES CXX)
 
-option(BUILD_TEST "Enable tests" ON)
-option(BUILD_EXAMPLE "Enable examples" ON)
-option(BUILD_BENCH "Enable benchmarks" OFF)
+option(YASE_JSON_BUILD_TESTS "Enable tests" ${PROJECT_IS_TOP_LEVEL})
+option(YASE_JSON_BUILD_EXAMPLES "Enable examples" ${PROJECT_IS_TOP_LEVEL})
+option(YASE_JSON_BUILD_BENCH "Enable benchmarks" OFF)
 
-## add warning
-if (CMAKE_COMPILER_IS_GNUCXX)
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -pedantic")
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -g3")
-endif()
-
-if (MSVC)
-    if(CMAKE_CXX_FLAGS MATCHES "/W[0-4]")
-        string(REGEX REPLACE "/W[0-4]" "/W4" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
-    else()
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /W4")
+set(YASE_JSON_WARNING_FLAGS "")
+if (PROJECT_IS_TOP_LEVEL)
+    if (MSVC)
+        set(YASE_JSON_WARNING_FLAGS /W4)
+    elseif (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        set(YASE_JSON_WARNING_FLAGS -Wall -Wextra -pedantic)
     endif()
-endif()
-
-## optimization
-if (CMAKE_COMPILER_IS_GNUCXX)
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -march=native")
-endif()
-if (MSVC)
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /Ox")
 endif()
 
 ## other flag
@@ -65,7 +52,7 @@ install(EXPORT yase-json-targets
 include(CMakePackageConfigHelpers)
 write_basic_package_version_file(
     "yase-json-config-version.cmake"
-    VERSION 0.1.0
+    VERSION ${PROJECT_VERSION}
     COMPATIBILITY AnyNewerVersion
 )
 
@@ -82,19 +69,21 @@ install(FILES
 )
 
 # --- Tests & Examples ---
-if(BUILD_TEST)
+if(YASE_JSON_BUILD_TESTS)
     enable_testing()
     add_subdirectory(test)
 endif()
 
-if(BUILD_BENCH)
+if(YASE_JSON_BUILD_BENCH)
     add_executable(benchmark test/benchmark.cpp)
     target_link_libraries(benchmark PRIVATE yase-json::yase-json)
     target_compile_features(benchmark PRIVATE cxx_std_23)
+    target_compile_options(benchmark PRIVATE ${YASE_JSON_WARNING_FLAGS})
 endif()
 
-if(BUILD_EXAMPLE)
+if(YASE_JSON_BUILD_EXAMPLES)
     add_executable(example example.cpp)
     target_link_libraries(example PRIVATE yase-json::yase-json)
     target_compile_features(example PRIVATE cxx_std_23)
+    target_compile_options(example PRIVATE ${YASE_JSON_WARNING_FLAGS})
 endif()
