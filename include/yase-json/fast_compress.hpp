@@ -81,11 +81,16 @@ private:
 };
 
 template<FixedString... Fields>
-class StaticFastCompressor : public FastCompressor {
+class StaticFastCompressor : private FastCompressor {
 public:
   StaticFastCompressor() {
     set_fields({std::string(Fields)...});
   }
+
+  using FastCompressor::try_compress;
+  using FastCompressor::reset;
+  using FastCompressor::last_schema_hit;
+  using FastCompressor::schema_generation;
 };
 
 // --- FastCompressor 実装 ---
