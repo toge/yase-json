@@ -137,6 +137,92 @@ TEST_CASE("FastCompressCrusher の基本動作", "[fast_compress_crusher]") {
   }
 }
 
+TEST_CASE("FastCompressCrusher の同一スキーマ・異なる値での辞書構築", "[fast_compress_crusher]") {
+  SECTION("warmup_threshold 回のスキーマヒット後に辞書が構築される") {
+    auto crusher = yase_json::FastCompressCrusher{2};
+    auto const inputs = std::vector<std::string>{
+        R"({"a":"value_1","b":1.0})",
+        R"({"a":"value_2","b":2.0})",
+        R"({"a":"value_3","b":3.0})",
+        R"({"a":"value_4","b":4.0})",
+    };
+
+    auto const crushed1 = crusher.try_compress_crush(inputs[0]);
+    REQUIRE(crushed1);
+    REQUIRE_FALSE(crusher.dictionary_ready());
+
+    auto const crushed2 = crusher.try_compress_crush(inputs[1]);
+    REQUIRE(crushed2);
+    REQUIRE_FALSE(crusher.dictionary_ready());
+
+    auto const crushed3 = crusher.try_compress_crush(inputs[2]);
+    REQUIRE(crushed3);
+    REQUIRE(crusher.dictionary_ready());
+
+    auto const crushed4 = crusher.try_compress_crush(inputs[3]);
+    REQUIRE(crushed4);
+
+    auto const results = std::vector<std::string>{*crushed1, *crushed2, *crushed3, *crushed4};
+    for (size_t i = 0; i < inputs.size(); ++i) {
+      auto restored = crusher.try_uncrush_decompress(results[i]);
+      REQUIRE(restored);
+      verify_json_equal(inputs[i], *restored);
+    }
+  }
+
+  SECTION("スキーマ変化時は辞書がリセットされ再構築される") {
+    auto crusher = yase_json::FastCompressCrusher{1};
+
+    auto const crushed1 = crusher.try_compress_crush(R"({"a":1.0,"b":2.0})");
+    REQUIRE(crushed1);
+    REQUIRE_FALSE(crusher.dictionary_ready());
+
+    auto const crushed2 = crusher.try_compress_crush(R"({"a":10.0,"b":20.0})");
+    REQUIRE(crushed2);
+    REQUIRE(crusher.dictionary_ready());
+
+    auto const crushed3 = crusher.try_compress_crush(R"({"x":1.0,"y":2.0})");
+    REQUIRE(crushed3);
+    REQUIRE_FALSE(crusher.dictionary_ready());
+
+    auto const crushed4 = crusher.try_compress_crush(R"({"x":10.0,"y":20.0})");
+    REQUIRE(crushed4);
+    REQUIRE(crusher.dictionary_ready());
+
+    auto const inputs = std::vector<std::string>{
+        R"({"a":1.0,"b":2.0})",
+        R"({"a":10.0,"b":20.0})",
+        R"({"x":1.0,"y":2.0})",
+        R"({"x":10.0,"y":20.0})",
+    };
+    auto const results = std::vector<std::string>{*crushed1, *crushed2, *crushed3, *crushed4};
+    for (size_t i = 0; i < inputs.size(); ++i) {
+      auto restored = crusher.try_uncrush_decompress(results[i]);
+      REQUIRE(restored);
+      verify_json_equal(inputs[i], *restored);
+    }
+  }
+
+  SECTION("FastCompressor がスキーマキャッシュヒットと世代を報告する") {
+    yase_json::FastCompressor compressor;
+
+    auto const result1 = compressor.try_compress(R"({"a":1.0,"b":2.0})");
+    REQUIRE(result1);
+    REQUIRE_FALSE(compressor.last_schema_hit());
+    auto const generation1 = compressor.schema_generation();
+
+    auto const result2 = compressor.try_compress(R"({"a":3.0,"b":4.0})");
+    REQUIRE(result2);
+    REQUIRE(compressor.last_schema_hit());
+    REQUIRE(compressor.schema_generation() == generation1);
+
+    auto const result3 = compressor.try_compress(R"({"x":5.0,"y":6.0})");
+    REQUIRE(result3);
+    REQUIRE_FALSE(compressor.last_schema_hit());
+    REQUIRE(compressor.schema_generation() != generation1);
+  }
+}
+
 TEST_CASE("FastCompressCrusher の出力の意味的等価性", "[fast_compress_crusher]") {
   SECTION("try_compress_crush の出力が通常パスと意味的に等価") {
     auto compressor = yase_json::FastCompressor{};

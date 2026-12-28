@@ -45,10 +45,13 @@ public:
   auto set_fields(std::vector<std::string> fields) -> void {
     fast_crusher_.reset();
     stable_count_ = 0;
-    last_compressed_.clear();
     crusher_ready_ = false;
     fast_compressor_.set_fields(std::move(fields));
+    last_schema_generation_ = fast_compressor_.schema_generation();
   }
+
+  /** @brief crush 辞書が構築済みか返す */
+  [[nodiscard]] auto dictionary_ready() const noexcept -> bool { return crusher_ready_; }
 
   /**
    * @brief 全キャッシュをリセットする
@@ -60,7 +63,7 @@ private:
   FastCrusher    fast_crusher_{};
   std::size_t    warmup_threshold_{};
   std::size_t    stable_count_{};
-  std::string    last_compressed_{};
+  std::size_t    last_schema_generation_{};
   bool           crusher_ready_{};
 };
 
@@ -82,17 +85,22 @@ inline auto FastCompressCrusher::try_compress_crush(std::string_view json_str) -
   }
   auto const& compressed = *compressed_result;
 
+  if (fast_compressor_.schema_generation() != last_schema_generation_) {
+    last_schema_generation_ = fast_compressor_.schema_generation();
+    fast_crusher_.reset();
+    stable_count_ = 0;
+    crusher_ready_ = false;
+  }
+
   if (!crusher_ready_) {
-    // 出力の安定性を検出
-    if (compressed == last_compressed_) {
+    // 同一スキーマの連続ヒット回数で辞書構築を判定
+    if (fast_compressor_.last_schema_hit()) {
       ++stable_count_;
     }
     else {
-      stable_count_ = 1;
+      stable_count_ = 0;
     }
-    last_compressed_ = compressed;
 
-    // 辞書構築条件を判定
     if (stable_count_ >= warmup_threshold_) {
       fast_crusher_.warm_up(compressed);
       crusher_ready_ = true;
@@ -117,7 +125,7 @@ inline auto FastCompressCrusher::reset() noexcept -> void {
   fast_compressor_.reset();
   fast_crusher_.reset();
   stable_count_ = 0;
-  last_compressed_.clear();
+  last_schema_generation_ = fast_compressor_.schema_generation();
   crusher_ready_ = false;
 }
 
