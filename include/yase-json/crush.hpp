@@ -108,6 +108,7 @@ auto const decode_utf8_code_point = [](std::string_view const input, size_t& ind
     auto const b1 = read_continuation(1);
     if (!b1) return std::unexpected(std::move(b1).error());
     auto const v = static_cast<char32_t>(((lead & 0x1F) << 6) | (*b1 & 0x3F));
+    if (v < 0x80) return err("Invalid UTF-8");
     index += 2; return v;
   }
   if ((lead & 0xF0) == 0xE0) {
@@ -116,6 +117,7 @@ auto const decode_utf8_code_point = [](std::string_view const input, size_t& ind
     auto const b2 = read_continuation(2);
     if (!b2) return std::unexpected(std::move(b2).error());
     auto const v = static_cast<char32_t>(((lead & 0x0F) << 12) | ((*b1 & 0x3F) << 6) | (*b2 & 0x3F));
+    if (v < 0x800 || (v >= 0xD800 && v <= 0xDFFF)) return err("Invalid UTF-8");
     index += 3; return v;
   }
   if ((lead & 0xF8) == 0xF0) {
@@ -126,6 +128,7 @@ auto const decode_utf8_code_point = [](std::string_view const input, size_t& ind
     auto const b3 = read_continuation(3);
     if (!b3) return std::unexpected(std::move(b3).error());
     auto const v = static_cast<char32_t>(((lead & 0x07) << 18) | ((*b1 & 0x3F) << 12) | ((*b2 & 0x3F) << 6) | (*b3 & 0x3F));
+    if (v < 0x10000 || v > 0x10FFFF) return err("Invalid UTF-8");
     index += 4; return v;
   }
   return err("Invalid UTF-8");
@@ -154,6 +157,8 @@ auto const utf16_to_utf8 = [](std::u16string_view const input) -> result<std::st
       if (i + 1 >= input.size() || !is_low_surrogate(input[i + 1])) return err("Invalid UTF-16");
       append_utf8(output, 0x10000 + ((static_cast<char32_t>(v - 0xD800) << 10) | (input[i + 1] - 0xDC00)));
       ++i;
+    } else if (is_low_surrogate(v)) {
+      return err("Invalid UTF-16");
     } else {
       append_utf8(output, static_cast<char32_t>(v));
     }

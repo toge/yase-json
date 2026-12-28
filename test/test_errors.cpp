@@ -127,4 +127,44 @@ TEST_CASE("crush/uncrush edge cases", "[error][crush]") {
     REQUIRE(uncrushed);
     REQUIRE(*uncrushed == "ab");
   }
+
+  SECTION("invalid UTF-8 is rejected") {
+    auto const invalid_inputs = std::vector<std::string>{
+        std::string{"\xC0\x80", 2},       // overlong U+0000
+        std::string{"\xC1\xBF", 2},       // overlong U+007F
+        std::string{"\xE0\x80\x80", 3},   // overlong 3-byte
+        std::string{"\xE0\x9F\xBF", 3},   // overlong U+07FF
+        std::string{"\xF0\x80\x80\x80", 4}, // overlong 4-byte
+        std::string{"\xF0\x8F\xBF\xBF", 4}, // overlong U+FFFF
+        std::string{"\xED\xA0\x80", 3},   // UTF-16 surrogate in UTF-8
+        std::string{"\xED\xBF\xBF", 3},   // UTF-16 surrogate in UTF-8
+        std::string{"\xF4\x90\x80\x80", 4}, // > U+10FFFF
+    };
+    for (auto const& input : invalid_inputs) {
+      auto crushed = yase_json::try_crush(input);
+      REQUIRE_FALSE(crushed);
+      REQUIRE(crushed.error().message == "Invalid UTF-8");
+
+      auto uncrushed = yase_json::try_uncrush(input);
+      REQUIRE_FALSE(uncrushed);
+      REQUIRE(uncrushed.error().message == "Invalid UTF-8");
+    }
+  }
+
+  SECTION("isolated UTF-16 surrogates are rejected") {
+    auto const lone_low = std::u16string{char16_t{0xDC00}};
+    auto low_result = yase_json::detail::utf16_to_utf8(lone_low);
+    REQUIRE_FALSE(low_result);
+    REQUIRE(low_result.error().message == "Invalid UTF-16");
+
+    auto const lone_high = std::u16string{char16_t{0xD800}};
+    auto high_result = yase_json::detail::utf16_to_utf8(lone_high);
+    REQUIRE_FALSE(high_result);
+    REQUIRE(high_result.error().message == "Invalid UTF-16");
+
+    auto const invalid_pair = std::u16string{char16_t{0xD800}, char16_t{0xD800}};
+    auto pair_result = yase_json::detail::utf16_to_utf8(invalid_pair);
+    REQUIRE_FALSE(pair_result);
+    REQUIRE(pair_result.error().message == "Invalid UTF-16");
+  }
 }
