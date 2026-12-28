@@ -333,15 +333,16 @@ template <FixedString Input>
   }
 
   auto const delimiter_pos = string.find(JSON_CRUSH_DELIMITER);
-  auto uncrushed = delimiter_pos == std::u16string::npos ? std::move(string) : string.substr(0, delimiter_pos);
+  auto data = delimiter_pos == std::u16string::npos ? std::move(string) : string.substr(0, delimiter_pos);
   if (delimiter_pos != std::u16string::npos) {
-    for (auto const replacement : std::u16string_view{string}.substr(delimiter_pos + 1)) {
-      auto const last = uncrushed.rfind(replacement);
+    auto const split = std::u16string_view{string}.substr(delimiter_pos + 1);
+    for (auto const replacement : split) {
+      auto const last = data.rfind(replacement);
       if (last == std::u16string::npos) {
         consteval_fail("yase-json: ct::uncrush: replacement token not found");
       }
-      auto const original = std::u16string_view{uncrushed}.substr(last + 1);
-      auto const prefix = std::u16string_view{uncrushed}.substr(0, last);
+      auto const original = data.substr(last + 1);
+      auto const prefix = std::u16string_view{data}.substr(0, last);
       auto count = size_t{0};
       for (auto pos = prefix.find(replacement); pos != std::u16string_view::npos;
            pos = prefix.find(replacement, pos + 1)) {
@@ -351,25 +352,16 @@ template <FixedString Input>
           (original.size() > 1 && count > (kMaxUncrushSize - prefix.size()) / (original.size() - 1))) {
         consteval_fail("yase-json: ct::uncrush: output size limit exceeded");
       }
-      auto const new_size =
-        original.empty() ? prefix.size() - count : prefix.size() + count * (original.size() - 1);
-      auto rebuilt = std::u16string{};
-      rebuilt.reserve(new_size);
+      data.resize(last);
       auto pos = size_t{0};
-      for (size_t i = 0; i < count; ++i) {
-        auto const found = prefix.find(replacement, pos);
-        rebuilt.append(prefix.substr(pos, found - pos));
-        if (!original.empty()) {
-          rebuilt.append(original);
-        }
-        pos = found + 1;
+      while ((pos = data.find(replacement, pos)) != std::u16string::npos) {
+        data.replace(pos, 1, original);
+        pos += original.size();
       }
-      rebuilt.append(prefix.substr(pos));
-      uncrushed = std::move(rebuilt);
     }
   }
 
-  auto converted = utf16_to_utf8(json_crush_swap(uncrushed, false));
+  auto converted = utf16_to_utf8(json_crush_swap(data, false));
   if (!converted) {
     consteval_fail("yase-json: ct::uncrush: invalid UTF-16 input");
   }
