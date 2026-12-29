@@ -310,13 +310,136 @@ TEST_CASE("try_uncrush rejects malformed input and expansion bombs", "[error][cr
   }
 
   SECTION("expansion beyond output size limit is rejected") {
-    auto input = std::string(1000, 'a') + std::string(70000, 'X');
+    auto input = std::string(2000, 'a') + std::string(70000, 'X');
     input.push_back('\x01');
     input += "a_";
     auto result = yase_json::try_uncrush(input);
     REQUIRE_FALSE(result);
     REQUIRE(result.error().message.find("size limit") != std::string::npos);
   }
+
+  SECTION("oversized input without delimiter is rejected") {
+    auto input = std::string(65, 'a');
+    input.push_back('_');
+    auto result = yase_json::detail::uncrush_with_limit(input, 64);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message.find("size limit") != std::string::npos);
+  }
+
+  SECTION("final swap expansion beyond output size limit is rejected") {
+    auto input = std::string(33, '~');
+    input.push_back('_');
+    auto result = yase_json::detail::uncrush_with_limit(input, 64);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message.find("output size limit") != std::string::npos);
+  }
+
+  SECTION("too many replacement tokens are rejected") {
+    auto input = std::string{"a"};
+    input.push_back('\x01');
+    input.append(yase_json::detail::kMaxUncrushSplitTokens + 1, 'b');
+    input.push_back('_');
+    auto result = yase_json::detail::uncrush_with_limit(input, 4096);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message.find("too many replacement tokens") != std::string::npos);
+  }
+
+  SECTION("work limit is enforced before scan and before write") {
+    auto input = std::string(20, 'b');
+    input.push_back('\x01');
+    input.push_back('b');
+    input.push_back('_');
+    auto result = yase_json::detail::uncrush_with_limit(input, 64, 10);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message.find("work limit") != std::string::npos);
+
+    auto expanding = std::string{"aaaaXYZ"};
+    expanding.push_back('\x01');
+    expanding.push_back('a');
+    expanding.push_back('_');
+    auto write_result = yase_json::detail::uncrush_with_limit(expanding, 64, 20);
+    REQUIRE_FALSE(write_result);
+    REQUIRE(write_result.error().message.find("work limit") != std::string::npos);
+  }
+
+  SECTION("raw input and UTF-16 input limits are enforced") {
+    auto too_many_bytes = std::string(1019, 'a');
+    auto byte_result = yase_json::detail::uncrush_with_limit(too_many_bytes, 64);
+    REQUIRE_FALSE(byte_result);
+    REQUIRE(byte_result.error().message.find("input size limit") != std::string::npos);
+
+    auto too_many_units = std::string(353, 'a');
+    auto unit_result = yase_json::detail::uncrush_with_limit(too_many_units, 64);
+    REQUIRE_FALSE(unit_result);
+    REQUIRE(unit_result.error().message.find("input size limit") != std::string::npos);
+  }
+
+  SECTION("intermediate uncrushed size is bounded") {
+    auto input = std::string(129, 'a');
+    input.push_back('\x01');
+    input.push_back('a');
+    input.push_back('_');
+    auto result = yase_json::detail::uncrush_with_limit(input, 64);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message.find("output size limit") != std::string::npos);
+  }
+
+  SECTION("multibyte output beyond max_size is rejected") {
+    auto input = std::string{};
+    for (int i = 0; i < 22; ++i) {
+      input += "\xE3\x81\x82";
+    }
+    input.push_back('_');
+    auto result = yase_json::detail::uncrush_with_limit(input, 64);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message.find("size limit") != std::string::npos);
+  }
+}
+
+TEST_CASE("bounded reverse swap matches full swap", "[crush]") {
+  auto check = [](std::u16string_view input) {
+    auto limited = yase_json::detail::json_crush_swap_reverse_limited(std::u16string{input}, 1024);
+    auto full = yase_json::detail::json_crush_swap(input, false);
+    REQUIRE(limited);
+    REQUIRE(*limited == full);
+  };
+  check(u"");
+  check(u"plain");
+  check(u"~:!':,\"{}()");
+  check(u"~~!!''::~~");
+  check(u"a~b'c:d!e,f\"g~:h");
+  check(u"\U0001F600~\U0001F600:\U0001F600!");
+
+  auto const exact_input = std::u16string(32, u'~');
+  auto const exact = yase_json::detail::json_crush_swap_reverse_limited(exact_input, 64);
+  REQUIRE(exact);
+  REQUIRE(exact->size() == 64);
+  REQUIRE(*exact == yase_json::detail::json_crush_swap(exact_input, false));
+
+  auto const too_small = yase_json::detail::json_crush_swap_reverse_limited(exact_input, 63);
+  REQUIRE_FALSE(too_small);
+
+  auto shrinking_actual = std::u16string{};
+  for (int i = 0; i < 40; ++i) {
+    shrinking_actual += u",'";
+  }
+  auto const shrinking = yase_json::detail::json_crush_swap_reverse_limited(shrinking_actual, 64);
+  REQUIRE(shrinking);
+  REQUIRE(shrinking->size() == 40);
+  REQUIRE(*shrinking == yase_json::detail::json_crush_swap(shrinking_actual, false));
+
+  auto intermediate_input = std::u16string{};
+  for (int i = 0; i < 32; ++i) {
+    intermediate_input += u"~:";
+  }
+  auto const intermediate = yase_json::detail::json_crush_swap_reverse_limited(intermediate_input, 64);
+  REQUIRE(intermediate);
+  REQUIRE(*intermediate == yase_json::detail::json_crush_swap(intermediate_input, false));
+
+  auto const unlimited = yase_json::detail::json_crush_swap_reverse_limited(
+    std::u16string{u"~:a!"}, std::numeric_limits<size_t>::max());
+  REQUIRE(unlimited);
+  REQUIRE(*unlimited == yase_json::detail::json_crush_swap(u"~:a!", false));
 }
 
 TEST_CASE("decompression depth limit boundary is consistent", "[error][decompress]") {

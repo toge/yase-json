@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -17,10 +18,22 @@ namespace yase_json::detail {
 inline constexpr auto JSON_CRUSH_DELIMITER = char16_t{u'\x0001'};
 /// @brief uncrush の展開結果サイズ上限
 inline constexpr auto kMaxUncrushSize = size_t{64 * 1024 * 1024};
+/// @brief uncrush の総処理量上限（32bit 環境では size_t 上限まで）
+inline constexpr auto kMaxUncrushWork = [] {
+  if constexpr (sizeof(size_t) >= 8) {
+    return size_t{8} * 1024 * 1024 * 1024;
+  } else {
+    return std::numeric_limits<size_t>::max();
+  }
+}();
 /// @brief crush の入力サイズ上限（候補構築のメモリ増幅に合わせた専用上限）
 inline constexpr auto kMaxCrushInputSize = size_t{1024 * 1024};
 /// @brief consteval の compress / decompress / uncrush 出力バッファ上限
 inline constexpr auto kMaxConstevalOutputSize = size_t{64 * 1024};
+/// @brief consteval uncrush の総処理量上限
+inline constexpr auto kMaxConstevalUncrushWork = kMaxConstevalOutputSize * 1024;
+/// @brief UTF-16/UTF-8 変換の初期 reserve 上限
+inline constexpr auto kMaxConversionReserve = size_t{64 * 1024};
 
 /// @brief consteval の単一評価結果を格納する共通バッファ
 struct ConstevalOutputBuffer {
@@ -161,33 +174,57 @@ inline constexpr auto decode_utf8_code_point = [](std::string_view const input, 
 };
 
 /// @brief UTF-8 文字列を UTF-16 へ変換する
-inline constexpr auto utf8_to_utf16 = [](std::string_view const input) -> result<std::u16string> {
+inline constexpr auto utf8_to_utf16 = [](std::string_view const input,
+                                        size_t const max_units = std::numeric_limits<size_t>::max(),
+                                        bool* const size_exceeded = nullptr)
+  -> result<std::u16string> {
   auto output = std::u16string{};
-  output.reserve(input.size());
+  auto const reserve_size = input.size() < max_units ? input.size() : max_units;
+  output.reserve(reserve_size < kMaxConversionReserve ? reserve_size : kMaxConversionReserve);
   size_t index = 0;
   while (index < input.size()) {
     auto code_point = decode_utf8_code_point(input, index);
     if (!code_point) return std::unexpected(std::move(code_point).error());
+    auto const units = *code_point > 0xFFFF ? size_t{2} : size_t{1};
+    if (units > max_units - output.size()) {
+      if (size_exceeded != nullptr) {
+        *size_exceeded = true;
+      }
+      return err("UTF-16 output size limit exceeded");
+    }
     append_utf16(output, *code_point);
   }
   return output;
 };
 
 /// @brief UTF-16 文字列を UTF-8 へ変換する
-inline constexpr auto utf16_to_utf8 = [](std::u16string_view const input) -> result<std::string> {
+inline constexpr auto utf16_to_utf8 = [](std::u16string_view const input,
+                                         size_t const max_bytes = std::numeric_limits<size_t>::max(),
+                                         bool* const size_exceeded = nullptr)
+  -> result<std::string> {
   auto output = std::string{};
-  output.reserve(input.size());
-  for (size_t i = 0; i < input.size(); ++i) {
+  auto const reserve_size = input.size() < max_bytes ? input.size() : max_bytes;
+  output.reserve(reserve_size < kMaxConversionReserve ? reserve_size : kMaxConversionReserve);
+  for (size_t i = 0; i < input.size();) {
     auto const v = input[i];
+    char32_t code_point = v;
     if (is_high_surrogate(v)) {
       if (i + 1 >= input.size() || !is_low_surrogate(input[i + 1])) return err("Invalid UTF-16");
-      append_utf8(output, 0x10000 + ((static_cast<char32_t>(v - 0xD800) << 10) | (input[i + 1] - 0xDC00)));
-      ++i;
+      code_point = 0x10000 + ((static_cast<char32_t>(v - 0xD800) << 10) | (input[i + 1] - 0xDC00));
+      i += 2;
     } else if (is_low_surrogate(v)) {
       return err("Invalid UTF-16");
     } else {
-      append_utf8(output, static_cast<char32_t>(v));
+      ++i;
     }
+    auto const length = static_cast<size_t>(utf8_length(code_point));
+    if (length > max_bytes - output.size()) {
+      if (size_exceeded != nullptr) {
+        *size_exceeded = true;
+      }
+      return err("UTF-8 output size limit exceeded");
+    }
+    append_utf8(output, code_point);
   }
   return output;
 };
@@ -304,6 +341,68 @@ inline constexpr auto json_crush_swap = [](std::u16string_view const input, bool
   return string;
 };
 
+/// @brief reverse 方向の json_crush_swap を上限付きで実行する
+inline constexpr auto json_crush_swap_reverse_limited = [](std::u16string input,
+                                                           size_t const max_size) -> result<std::u16string> {
+  auto output = std::u16string{};
+  output.reserve(input.size() < max_size ? input.size() : max_size);
+  auto append_raw = [&](char16_t const c) -> bool {
+    if (output.size() >= max_size) return false;
+    output.push_back(c);
+    return true;
+  };
+  auto emit_final = [&](char16_t const c) -> bool {
+    if (c == u'"') return append_raw(u'\'');
+    if (c == u'\'') return append_raw(u'"');
+    return append_raw(c);
+  };
+  auto pending_quote = false;
+  auto feed = [&](char16_t const c) -> bool {
+    while (true) {
+      if (pending_quote) {
+        if (c == u':') {
+          pending_quote = false;
+          return emit_final(u'!');
+        }
+        pending_quote = false;
+        if (!emit_final(u'\'')) return false;
+        continue;
+      }
+      if (c == u'\'') {
+        pending_quote = true;
+        return true;
+      }
+      if (c == u'!') {
+        return emit_final(u'\'') && emit_final(u':');
+      }
+      return emit_final(c);
+    }
+  };
+  auto map_brace = [](char16_t const c) -> char16_t {
+    if (c == u'{') return u'(';
+    if (c == u'(') return u'{';
+    if (c == u'}') return u')';
+    if (c == u')') return u'}';
+    return c;
+  };
+  auto ok = true;
+  for (size_t pos = 0; pos < input.size() && ok;) {
+    if (pos + 1 < input.size() && input[pos] == u',' && input[pos + 1] == u'\'') {
+      ok = feed(u'~');
+      pos += 2;
+    } else if (input[pos] == u'~') {
+      ok = feed(u',') && feed(u'\'');
+      ++pos;
+    } else {
+      ok = feed(map_brace(input[pos]));
+      ++pos;
+    }
+  }
+  if (ok && pending_quote) ok = emit_final(u'\'');
+  if (!ok) return err("Swap output size limit exceeded");
+  return output;
+};
+
 /// @brief 文字列の部分文字列ハッシュ計算器
 class RollingHash {
 public:
@@ -371,5 +470,124 @@ inline constexpr auto replacement_characters_utf16 = [] {
   }
   return chars;
 }();
+
+/// @brief uncrush の辞書トークン数上限
+inline constexpr auto kMaxUncrushSplitTokens = replacement_characters_utf16.size();
+
+inline constexpr auto uncrush_with_limit(std::string_view const input, size_t const max_size,
+                                         size_t const max_work = kMaxUncrushWork) -> result<std::string> {
+  auto const max_intermediate_size = max_size <= std::numeric_limits<size_t>::max() / 2
+                                       ? max_size * 2
+                                       : std::numeric_limits<size_t>::max();
+  auto const overhead = kMaxUncrushSplitTokens + 2;
+  auto const max_input_units = max_intermediate_size <= std::numeric_limits<size_t>::max() - overhead
+                                 ? max_intermediate_size + overhead
+                                 : std::numeric_limits<size_t>::max();
+  auto const input_bytes_overhead = kMaxUncrushSplitTokens * 4 + 2;
+  auto const max_input_bytes = max_intermediate_size <= std::numeric_limits<size_t>::max() - input_bytes_overhead
+                                 ? max_intermediate_size + input_bytes_overhead
+                                 : std::numeric_limits<size_t>::max();
+  if (input.size() > max_input_bytes) {
+    return err("Uncrush input size limit exceeded");
+  }
+  auto input_size_exceeded = false;
+  auto string_result = utf8_to_utf16(input, max_input_units, &input_size_exceeded);
+  if (!string_result) {
+    if (input_size_exceeded) {
+      return err("Uncrush input size limit exceeded");
+    }
+    return std::unexpected(std::move(string_result).error());
+  }
+  auto string = std::move(*string_result);
+  if (string.empty() || string.back() != u'_') {
+    return err("Invalid crushed input: missing trailing '_'");
+  }
+  string.pop_back();
+
+  auto const delimiter_pos = string.find(JSON_CRUSH_DELIMITER);
+  if (delimiter_pos != std::u16string::npos &&
+      string.find(JSON_CRUSH_DELIMITER, delimiter_pos + 1) != std::u16string::npos) {
+    return err("Invalid crushed input: multiple delimiters");
+  }
+
+  auto split = std::u16string{};
+  auto uncrushed = std::u16string{};
+  if (delimiter_pos == std::u16string::npos) {
+    uncrushed = std::move(string);
+  } else {
+    split.assign(string.begin() + static_cast<std::ptrdiff_t>(delimiter_pos + 1), string.end());
+    uncrushed = std::move(string);
+    uncrushed.resize(delimiter_pos);
+  }
+  if (split.size() > kMaxUncrushSplitTokens) {
+    return err("Invalid crushed input: too many replacement tokens");
+  }
+  if (uncrushed.size() > max_intermediate_size) {
+    return err("Uncrush output size limit exceeded");
+  }
+
+  auto work = size_t{0};
+  if (delimiter_pos != std::u16string::npos) {
+    for (auto const replacement : split) {
+      if (uncrushed.size() > (max_work - work) / 2) {
+        return err("Uncrush work limit exceeded");
+      }
+      work += uncrushed.size() * 2;
+      auto const last = uncrushed.rfind(replacement);
+      if (last == std::u16string::npos) {
+        return err("Invalid crushed input: replacement token not found");
+      }
+
+      auto const original = std::u16string_view{uncrushed}.substr(last + 1);
+      auto const prefix = std::u16string_view{uncrushed}.substr(0, last);
+      auto count = size_t{0};
+      for (auto pos = prefix.find(replacement); pos != std::u16string_view::npos;
+           pos = prefix.find(replacement, pos + 1)) {
+        ++count;
+      }
+
+      if (prefix.size() > max_intermediate_size ||
+          (original.size() > 1 &&
+           count > (max_intermediate_size - prefix.size()) / (original.size() - 1))) {
+        return err("Uncrush output size limit exceeded");
+      }
+      auto const new_size = original.empty()
+                              ? prefix.size() - count
+                              : prefix.size() + count * (original.size() - 1);
+      if (new_size > max_work - work) {
+        return err("Uncrush work limit exceeded");
+      }
+      work += new_size;
+
+      auto rebuilt = std::u16string{};
+      rebuilt.reserve(new_size);
+      auto pos = size_t{0};
+      for (size_t i = 0; i < count; ++i) {
+        auto const found = uncrushed.find(replacement, pos);
+        rebuilt.append(uncrushed, pos, found - pos);
+        if (!original.empty()) {
+          rebuilt.append(original.data(), original.size());
+        }
+        pos = found + 1;
+      }
+      rebuilt.append(uncrushed, pos, last - pos);
+      uncrushed = std::move(rebuilt);
+    }
+  }
+
+  auto swapped = json_crush_swap_reverse_limited(std::move(uncrushed), max_size);
+  if (!swapped) {
+    return err("Uncrush output size limit exceeded");
+  }
+  auto output_size_exceeded = false;
+  auto converted = utf16_to_utf8(*swapped, max_size, &output_size_exceeded);
+  if (!converted) {
+    if (output_size_exceeded) {
+      return err("Uncrush output size limit exceeded");
+    }
+    return std::unexpected(std::move(converted).error());
+  }
+  return std::move(*converted);
+}
 
 } // namespace yase_json::detail

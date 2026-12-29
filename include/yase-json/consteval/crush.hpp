@@ -29,7 +29,9 @@ using yase_json::detail::has_unmatched_surrogate;
 using yase_json::detail::json_crush_swap;
 using yase_json::detail::ConstevalOutputBuffer;
 using yase_json::detail::kMaxCrushInputSize;
-using yase_json::detail::kMaxUncrushSize;
+using yase_json::detail::kMaxConstevalOutputSize;
+using yase_json::detail::kMaxConstevalUncrushWork;
+using yase_json::detail::uncrush_with_limit;
 using yase_json::detail::replace_all;
 using yase_json::detail::replace_all_with_char;
 using yase_json::detail::replacement_characters_utf16;
@@ -330,54 +332,39 @@ template <FixedString Input>
  * @return 復元した UTF-8 文字列
  */
 [[nodiscard]] consteval auto uncrush_to_string(std::string_view const input) -> std::string {
-  auto string_result = utf8_to_utf16(input);
-  if (!string_result) {
-    consteval_fail("yase-json: ct::uncrush: invalid UTF-8 input");
-  }
-  auto string = *string_result;
-  if (string.empty() || string.back() != u'_') {
-    consteval_fail("yase-json: ct::uncrush: missing trailing '_'");
-  }
-  string.pop_back();
-
-  if (std::count(string.begin(), string.end(), JSON_CRUSH_DELIMITER) > 1) {
-    consteval_fail("yase-json: ct::uncrush: multiple delimiters");
-  }
-
-  auto body = std::u16string_view{string};
-  auto split = std::u16string_view{};
-  if (auto const delimiter_pos = string.rfind(JSON_CRUSH_DELIMITER);
-      delimiter_pos != std::u16string::npos) {
-    body = std::u16string_view{string.data(), delimiter_pos};
-    split = std::u16string_view{string.data() + delimiter_pos + 1, string.size() - delimiter_pos - 1};
-  }
-  auto data = to_basic_string(body);
-  for (auto const replacement : split) {
-    auto const last = data.rfind(replacement);
-    if (last == std::u16string::npos) {
+  auto result = uncrush_with_limit(input, kMaxConstevalOutputSize, kMaxConstevalUncrushWork);
+  if (!result) {
+    auto const& msg = result.error().message;
+    if (msg == "Invalid UTF-8") {
+      consteval_fail("yase-json: ct::uncrush: invalid UTF-8 input");
+    }
+    if (msg == "Invalid UTF-16") {
+      consteval_fail("yase-json: ct::uncrush: invalid UTF-16 input");
+    }
+    if (msg == "Invalid crushed input: missing trailing '_'") {
+      consteval_fail("yase-json: ct::uncrush: missing trailing '_'");
+    }
+    if (msg == "Invalid crushed input: multiple delimiters") {
+      consteval_fail("yase-json: ct::uncrush: multiple delimiters");
+    }
+    if (msg == "Invalid crushed input: too many replacement tokens") {
+      consteval_fail("yase-json: ct::uncrush: too many replacement tokens");
+    }
+    if (msg == "Invalid crushed input: replacement token not found") {
       consteval_fail("yase-json: ct::uncrush: replacement token not found");
     }
-    auto const original = data.substr(last + 1);
-    auto const prefix = std::u16string_view{data}.substr(0, last);
-    auto count = size_t{0};
-    for (auto pos = prefix.find(replacement); pos != std::u16string_view::npos;
-         pos = prefix.find(replacement, pos + 1)) {
-      ++count;
+    if (msg == "Uncrush input size limit exceeded") {
+      consteval_fail("yase-json: ct::uncrush: input size limit exceeded");
     }
-    if (prefix.size() > kMaxUncrushSize ||
-        (original.size() > 1 && count > (kMaxUncrushSize - prefix.size()) / (original.size() - 1))) {
+    if (msg == "Uncrush output size limit exceeded") {
       consteval_fail("yase-json: ct::uncrush: output size limit exceeded");
     }
-    data.resize(last);
-    data = replace_all<char16_t>(
-      data, std::u16string_view{&replacement, 1}, original);
+    if (msg == "Uncrush work limit exceeded") {
+      consteval_fail("yase-json: ct::uncrush: work limit exceeded");
+    }
+    consteval_fail("yase-json: ct::uncrush: invalid crushed input");
   }
-
-  auto converted = utf16_to_utf8(json_crush_swap(data, false));
-  if (!converted) {
-    consteval_fail("yase-json: ct::uncrush: invalid UTF-16 input");
-  }
-  return *converted;
+  return std::move(*result);
 }
 
 /**
