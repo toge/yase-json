@@ -196,7 +196,7 @@ struct CompressionMemory {
   }
 
   auto add_value(glz::generic const& value, bool const array_element = false, size_t const depth = 0) -> result<std::string> {
-    if (depth > kMaxDepth) {
+    if (depth >= kMaxDepth) {
       return err("Compression depth limit exceeded");
     }
     if (value.is_null()) {
@@ -234,15 +234,11 @@ struct CompressionMemory {
       auto encoded = std::string{"a"};
       for (auto const& child : value.get<glz::generic::array_t>()) {
         encoded.push_back('|');
-        if (!child.is_null()) {
-          auto child_key = add_value(child, true, depth + 1);
-          if (!child_key) {
-            return child_key;
-          }
-          encoded += std::move(*child_key);
-        } else {
-          encoded += "_";
+        auto child_key = add_value(child, true, depth + 1);
+        if (!child_key) {
+          return child_key;
         }
+        encoded += std::move(*child_key);
       }
       if (encoded == "a") {
         encoded = "a|";

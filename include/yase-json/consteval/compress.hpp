@@ -317,7 +317,7 @@ struct JsonParser {
   }
 
   constexpr auto parse_value(size_t const depth) -> size_t {
-    if (depth > kMaxDepth) {
+    if (depth >= kMaxDepth) {
       consteval_compress_fail("yase-json: consteval: JSON depth limit exceeded");
     }
     skip_whitespace();
@@ -618,7 +618,7 @@ constexpr auto encode_number_lexeme(std::string_view const lexeme) -> std::strin
 
 constexpr auto add_value(JsonDocument const& doc, size_t const index, bool const array_element,
                          size_t const depth, CompressionMemory& memory) -> std::string {
-  if (depth > kMaxDepth) {
+  if (depth >= kMaxDepth) {
     consteval_compress_fail("yase-json: ct::compress: compression depth limit exceeded");
   }
   auto const& value = doc.nodes[index];
@@ -635,11 +635,7 @@ constexpr auto add_value(JsonDocument const& doc, size_t const index, bool const
       auto encoded = std::string{"a"};
       for (auto const child : value.children) {
         encoded.push_back('|');
-        if (doc.nodes[child].kind != JsonValue::Kind::Null) {
-          encoded += add_value(doc, child, true, depth + 1, memory);
-        } else {
-          encoded.push_back('_');
-        }
+        encoded += add_value(doc, child, true, depth + 1, memory);
       }
       if (encoded == "a") {
         encoded = "a|";
@@ -776,9 +772,103 @@ constexpr auto decode_array(JsonDocument const& source, JsonDocument& out, std::
   auto const parts = split_preserving_empty(encoded);
   node.children.reserve(parts.size() - 1);
   for (size_t i = 1; i < parts.size(); ++i) {
-    node.children.push_back(decode_node(source, out, parts[i], values_index, depth, node_count, byte_count));
+    node.children.push_back(decode_node(source, out, parts[i], values_index, depth + 1, node_count, byte_count));
   }
   return append_node(out, std::move(node));
+}
+
+constexpr auto lookup_schema_encoded(JsonDocument const& source, std::string_view const key,
+                                     size_t const values_index) -> std::string_view {
+  auto const index = from_base62(key);
+  if (!index) {
+    consteval_compress_fail("yase-json: ct::decompress: invalid value key");
+  }
+  auto const& values_node = source.nodes[values_index];
+  if (*index >= values_node.children.size()) {
+    consteval_compress_fail("yase-json: ct::decompress: value key out of range");
+  }
+  auto const& encoded_node = source.nodes[values_node.children[*index]];
+  if (encoded_node.kind != JsonValue::Kind::String) {
+    consteval_compress_fail("yase-json: ct::decompress: encoded value must be a string");
+  }
+  return encoded_node.text;
+}
+
+constexpr auto decode_schema_plain_string(std::string_view const encoded, size_t& byte_count) -> std::string {
+  if (encoded.size() > 1 && encoded[1] == '|') {
+    switch (encoded[0]) {
+      case 's':
+        add_decoded_bytes(byte_count, encoded.size() - 2);
+        return string_from_view(encoded.substr(2));
+      case 'a':
+      case 'b':
+      case 'n':
+      case 'N':
+      case 'o':
+        consteval_compress_fail("yase-json: ct::decompress: object key schema must be string or array");
+      default:
+        break;
+    }
+  }
+  add_decoded_bytes(byte_count, encoded.size());
+  return string_from_view(encoded);
+}
+
+constexpr auto decode_schema_key(JsonDocument const& source, std::string_view const key,
+                                 size_t const values_index, size_t& node_count,
+                                 size_t& byte_count) -> std::string {
+  if (++node_count > kMaxDecompressedNodes) {
+    consteval_compress_fail("yase-json: ct::decompress: node limit exceeded");
+  }
+  auto const encoded = lookup_schema_encoded(source, key, values_index);
+  if (encoded.size() > 1 && encoded[1] == '|') {
+    switch (encoded[0]) {
+      case 'a':
+      case 'b':
+      case 'n':
+      case 'N':
+      case 'o':
+        consteval_compress_fail("yase-json: ct::decompress: object key must be a string");
+      default:
+        break;
+    }
+  }
+  return decode_schema_plain_string(encoded, byte_count);
+}
+
+constexpr auto decode_schema(JsonDocument const& source, std::string_view const key,
+                             size_t const values_index, size_t& node_count,
+                             size_t& byte_count) -> std::vector<std::string> {
+  if (++node_count > kMaxDecompressedNodes) {
+    consteval_compress_fail("yase-json: ct::decompress: node limit exceeded");
+  }
+  auto const encoded = lookup_schema_encoded(source, key, values_index);
+  if (encoded.size() > 1 && encoded[1] == '|' && encoded[0] == 'a') {
+    if (encoded == "a|") {
+      return {};
+    }
+    auto const parts = split_preserving_empty(encoded);
+    auto keys = std::vector<std::string>{};
+    keys.reserve(parts.size() - 1);
+    for (size_t i = 1; i < parts.size(); ++i) {
+      keys.push_back(decode_schema_key(source, parts[i], values_index, node_count, byte_count));
+    }
+    return keys;
+  }
+  if (encoded.size() > 1 && encoded[1] == '|') {
+    switch (encoded[0]) {
+      case 'b':
+      case 'n':
+      case 'N':
+      case 'o':
+        consteval_compress_fail("yase-json: ct::decompress: object key schema must be string or array");
+      default:
+        break;
+    }
+  }
+  auto keys = std::vector<std::string>{};
+  keys.push_back(decode_schema_plain_string(encoded, byte_count));
+  return keys;
 }
 
 constexpr auto decode_object(JsonDocument const& source, JsonDocument& out, std::string_view const encoded,
@@ -795,23 +885,7 @@ constexpr auto decode_object(JsonDocument const& source, JsonDocument& out, std:
     consteval_compress_fail("yase-json: ct::decompress: malformed object encoding");
   }
 
-  auto const keys_index = decode_node(source, out, parts[1], values_index, depth, node_count, byte_count);
-  auto keys = std::vector<std::string>{};
-  auto const& decoded_keys = out.nodes[keys_index];
-  if (decoded_keys.kind == JsonValue::Kind::Array) {
-    keys.reserve(decoded_keys.children.size());
-    for (auto const key_index : decoded_keys.children) {
-      auto const& key_node = out.nodes[key_index];
-      if (key_node.kind != JsonValue::Kind::String) {
-        consteval_compress_fail("yase-json: ct::decompress: object key must be a string");
-      }
-      keys.push_back(key_node.text);
-    }
-  } else if (decoded_keys.kind == JsonValue::Kind::String) {
-    keys.push_back(decoded_keys.text);
-  } else {
-    consteval_compress_fail("yase-json: ct::decompress: object key schema must be string or array");
-  }
+  auto keys = decode_schema(source, parts[1], values_index, node_count, byte_count);
 
   if (parts.size() - 2 != keys.size()) {
     consteval_compress_fail("yase-json: ct::decompress: object key/value count mismatch");
@@ -821,7 +895,7 @@ constexpr auto decode_object(JsonDocument const& source, JsonDocument& out, std:
   children.reserve(keys.size());
   for (size_t i = 0; i < keys.size(); ++i) {
     children.push_back(
-      decode_node(source, out, parts[i + 2], values_index, depth, node_count, byte_count));
+      decode_node(source, out, parts[i + 2], values_index, depth + 1, node_count, byte_count));
   }
 
   auto node = JsonValue{};
@@ -845,7 +919,7 @@ constexpr auto decode_object(JsonDocument const& source, JsonDocument& out, std:
 constexpr auto decode_node(JsonDocument const& source, JsonDocument& out, std::string_view const key,
                            size_t const values_index, size_t const depth, size_t& node_count,
                            size_t& byte_count) -> size_t {
-  if (depth > kMaxDepth) {
+  if (depth >= kMaxDepth) {
     consteval_compress_fail("yase-json: ct::decompress: depth limit exceeded");
   }
   if (++node_count > kMaxDecompressedNodes) {
@@ -873,7 +947,7 @@ constexpr auto decode_node(JsonDocument const& source, JsonDocument& out, std::s
   if (encoded.size() > 1 && encoded[1] == '|') {
     switch (encoded[0]) {
       case 'a':
-        return decode_array(source, out, encoded, values_index, depth + 1, node_count, byte_count);
+        return decode_array(source, out, encoded, values_index, depth, node_count, byte_count);
       case 'b': {
         if (encoded != "b|T" && encoded != "b|F") {
           consteval_compress_fail("yase-json: ct::decompress: unknown boolean encoding");
@@ -892,7 +966,7 @@ constexpr auto decode_node(JsonDocument const& source, JsonDocument& out, std::s
       case 'N':
         consteval_compress_fail("yase-json: ct::decompress: special number is not supported");
       case 'o':
-        return decode_object(source, out, encoded, values_index, depth + 1, node_count, byte_count);
+        return decode_object(source, out, encoded, values_index, depth, node_count, byte_count);
       case 's': {
         add_decoded_bytes(byte_count, encoded.size() - 2);
         auto node = JsonValue{};
