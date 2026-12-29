@@ -4,6 +4,7 @@
 #include "yase-json/compress.hpp"
 #include "yase-json/crush.hpp"
 #include "yase-json/decompress.hpp"
+#include "yase-json/fast_compress.hpp"
 #include "yase-json/fast_compress_crusher.hpp"
 
 namespace {
@@ -147,6 +148,30 @@ TEST_CASE("FastCompressCrusher の基本動作", "[fast_compress_crusher]") {
     verify_json_equal(input_x2, *crusher.try_uncrush_decompress(*crushed_x2_result));
     verify_json_equal(input_x3, *crusher.try_uncrush_decompress(*crushed_x3_result));
   }
+}
+
+TEST_CASE("FastCompressCrusher は辞書構築回で同じ入力を再圧縮しない", "[fast_compress_crusher]") {
+  auto crusher = yase_json::FastCompressCrusher{1};
+  auto const input1 = R"({"a":"value_1","b":"value_2","c":"value_3"})";
+  auto const input2 = R"({"a":"ffffffff","b":"ffffffff","c":"ffffffff"})";
+
+  auto const crushed1 = crusher.try_compress_crush(input1);
+  REQUIRE(crushed1);
+  auto const crushed2 = crusher.try_compress_crush(input2);
+  REQUIRE(crushed2);
+  REQUIRE(crusher.dictionary_ready());
+
+  yase_json::FastCompressor compressor;
+  auto const compressed2 = compressor.try_compress(input2);
+  REQUIRE(compressed2);
+  yase_json::FastCrusher direct_crusher;
+  auto const expected = direct_crusher.try_crush(*compressed2);
+  REQUIRE(expected);
+  REQUIRE(*crushed2 == *expected);
+
+  auto const restored = crusher.try_uncrush_decompress(*crushed2);
+  REQUIRE(restored);
+  verify_json_equal(input2, *restored);
 }
 
 TEST_CASE("FastCompressCrusher の同一スキーマ・異なる値での辞書構築", "[fast_compress_crusher]") {

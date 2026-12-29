@@ -204,13 +204,11 @@ TEST_CASE("crush/uncrush edge cases", "[error][crush]") {
     REQUIRE(*uncrushed == "");
   }
 
-  SECTION("U+0001 is removed by crush (documented behavior)") {
+  SECTION("U+0001 reserved delimiter is rejected") {
     std::string with_delim = std::string("a") + char(0x01) + "b";
     auto crushed = yase_json::try_crush(with_delim);
-    REQUIRE(crushed);
-    auto uncrushed = yase_json::try_uncrush(*crushed);
-    REQUIRE(uncrushed);
-    REQUIRE(*uncrushed == "ab");
+    REQUIRE_FALSE(crushed);
+    REQUIRE(crushed.error().message == "Input contains reserved delimiter U+0001");
   }
 
   SECTION("invalid UTF-8 is rejected") {
@@ -367,6 +365,49 @@ TEST_CASE("decompression depth limit boundary is consistent", "[error][decompres
     auto const result = decode_at(obj, 511);
     REQUIRE_FALSE(result);
     REQUIRE(result.error().message == "Decompression depth limit exceeded");
+  }
+}
+
+TEST_CASE("decode_array rejects excessive delimiters before allocating", "[error][decompress]") {
+  auto make_compressed = [](std::string const& encoded) {
+    return std::string{"[[\""} + encoded + R"("],"0"])";
+  };
+
+  SECTION("array with too many children is rejected") {
+    auto const children = yase_json::detail::kMaxDecompressedNodes;
+    auto const encoded = std::string{"a|"} + std::string(children - 1, '|');
+    auto const result = yase_json::try_decompress(make_compressed(encoded));
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message == "Decompression node limit exceeded");
+  }
+
+  SECTION("object with too many delimiters is rejected") {
+    auto const encoded = std::string{"o|"} + std::string(yase_json::detail::kMaxDecompressedNodes, '|');
+    auto const result = yase_json::try_decompress(make_compressed(encoded));
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message == "Decompression node limit exceeded");
+  }
+
+  SECTION("nested self-referential array is rejected by committed node budget") {
+    auto const encoded = std::string{"a|0"} + std::string(499'999, '|');
+    auto const result = yase_json::try_decompress(make_compressed(encoded));
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message == "Decompression node limit exceeded");
+  }
+
+  SECTION("nested self-referential object schema is rejected") {
+    auto const encoded = std::string{"o|0"} + std::string(499'999, '|');
+    auto const result = yase_json::try_decompress(make_compressed(encoded));
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message == "Decoded object key schema must be a string or string array");
+  }
+
+  SECTION("array at the exact node limit succeeds") {
+    auto const children = yase_json::detail::kMaxDecompressedNodes - 1;
+    auto const encoded = std::string{"a|"} + std::string(children - 1, '|');
+    auto const result = yase_json::try_decompress(make_compressed(encoded));
+    REQUIRE(result);
+    REQUIRE(result->size() == 5 * children + 1);
   }
 }
 

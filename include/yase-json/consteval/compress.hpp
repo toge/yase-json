@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -17,11 +18,13 @@ namespace yase_json::ct {
 namespace detail {
 
 using yase_json::detail::append_utf8;
+using yase_json::detail::count_delimiters;
 using yase_json::detail::from_base62;
 using yase_json::detail::encode_string;
 using yase_json::detail::int_str_to_s;
 using yase_json::detail::kMaxDecompressedBytes;
 using yase_json::detail::kMaxDecompressedNodes;
+using yase_json::detail::ConstevalOutputBuffer;
 using yase_json::detail::kMaxDepth;
 using yase_json::detail::make_schema_signature;
 using yase_json::detail::reverse_string;
@@ -751,9 +754,17 @@ inline constexpr auto compress_to_string(std::string_view const input) -> std::s
 }
 
 template <FixedString Input>
-[[nodiscard]] consteval auto compressed_size() -> size_t {
+[[nodiscard]] consteval auto compress_to_buffer() -> ConstevalOutputBuffer {
   auto const result = compress_to_string(Input.sv());
-  return result.size() + 1;
+  ConstevalOutputBuffer out{};
+  if (result.size() > out.data.size()) {
+    consteval_compress_fail("yase-json: ct::compress: output exceeds internal buffer");
+  }
+  out.length = result.size();
+  for (size_t i = 0; i < result.size(); ++i) {
+    out.data[i] = result[i];
+  }
+  return out;
 }
 
 constexpr auto decode_compressed_number(std::string_view const encoded) -> std::string {
@@ -821,7 +832,7 @@ constexpr auto decode_compressed_number(std::string_view const encoded) -> std::
 
 constexpr auto decode_node(JsonDocument const& source, JsonDocument& out, std::string_view const key,
                            size_t const values_index, size_t const depth, size_t& node_count,
-                           size_t& byte_count) -> size_t;
+                           size_t& byte_count, bool count_node = true) -> size_t;
 
 constexpr auto add_decoded_bytes(size_t& byte_count, size_t const amount) -> void {
   if (amount > kMaxDecompressedBytes - byte_count) {
@@ -839,10 +850,17 @@ constexpr auto decode_array(JsonDocument const& source, JsonDocument& out, std::
     return append_node(out, std::move(node));
   }
 
+  auto const child_count = count_delimiters(encoded);
+  auto const max_nodes = kMaxDecompressedNodes - node_count;
+  if (child_count > max_nodes) {
+    consteval_compress_fail("yase-json: ct::decompress: node limit exceeded");
+  }
+  node_count += child_count;
   auto const parts = split_preserving_empty(encoded);
   node.children.reserve(parts.size() - 1);
   for (size_t i = 1; i < parts.size(); ++i) {
-    node.children.push_back(decode_node(source, out, parts[i], values_index, depth + 1, node_count, byte_count));
+    node.children.push_back(
+      decode_node(source, out, parts[i], values_index, depth + 1, node_count, byte_count, false));
   }
   return append_node(out, std::move(node));
 }
@@ -885,11 +903,7 @@ constexpr auto decode_schema_plain_string(std::string_view const encoded, size_t
 }
 
 constexpr auto decode_schema_key(JsonDocument const& source, std::string_view const key,
-                                 size_t const values_index, size_t& node_count,
-                                 size_t& byte_count) -> std::string {
-  if (++node_count > kMaxDecompressedNodes) {
-    consteval_compress_fail("yase-json: ct::decompress: node limit exceeded");
-  }
+                                 size_t const values_index, size_t& byte_count) -> std::string {
   auto const encoded = lookup_schema_encoded(source, key, values_index);
   if (encoded.size() > 1 && encoded[1] == '|') {
     switch (encoded[0]) {
@@ -909,19 +923,22 @@ constexpr auto decode_schema_key(JsonDocument const& source, std::string_view co
 constexpr auto decode_schema(JsonDocument const& source, std::string_view const key,
                              size_t const values_index, size_t& node_count,
                              size_t& byte_count) -> std::vector<std::string> {
-  if (++node_count > kMaxDecompressedNodes) {
-    consteval_compress_fail("yase-json: ct::decompress: node limit exceeded");
-  }
   auto const encoded = lookup_schema_encoded(source, key, values_index);
   if (encoded.size() > 1 && encoded[1] == '|' && encoded[0] == 'a') {
     if (encoded == "a|") {
       return {};
     }
+    auto const key_count = count_delimiters(encoded);
+    auto const max_nodes = kMaxDecompressedNodes - node_count;
+    if (key_count > max_nodes) {
+      consteval_compress_fail("yase-json: ct::decompress: node limit exceeded");
+    }
+    node_count += key_count;
     auto const parts = split_preserving_empty(encoded);
     auto keys = std::vector<std::string>{};
     keys.reserve(parts.size() - 1);
     for (size_t i = 1; i < parts.size(); ++i) {
-      keys.push_back(decode_schema_key(source, parts[i], values_index, node_count, byte_count));
+      keys.push_back(decode_schema_key(source, parts[i], values_index, byte_count));
     }
     return keys;
   }
@@ -950,6 +967,12 @@ constexpr auto decode_object(JsonDocument const& source, JsonDocument& out, std:
     return append_node(out, std::move(node));
   }
 
+  auto const child_count = count_delimiters(encoded);
+  auto const max_nodes = kMaxDecompressedNodes - node_count;
+  if (child_count > max_nodes) {
+    consteval_compress_fail("yase-json: ct::decompress: node limit exceeded");
+  }
+  node_count += child_count;
   auto const parts = split_preserving_empty(encoded);
   if (parts.size() < 2) {
     consteval_compress_fail("yase-json: ct::decompress: malformed object encoding");
@@ -965,7 +988,7 @@ constexpr auto decode_object(JsonDocument const& source, JsonDocument& out, std:
   children.reserve(keys.size());
   for (size_t i = 0; i < keys.size(); ++i) {
     children.push_back(
-      decode_node(source, out, parts[i + 2], values_index, depth + 1, node_count, byte_count));
+      decode_node(source, out, parts[i + 2], values_index, depth + 1, node_count, byte_count, false));
   }
 
   auto node = JsonValue{};
@@ -988,11 +1011,11 @@ constexpr auto decode_object(JsonDocument const& source, JsonDocument& out, std:
 
 constexpr auto decode_node(JsonDocument const& source, JsonDocument& out, std::string_view const key,
                            size_t const values_index, size_t const depth, size_t& node_count,
-                           size_t& byte_count) -> size_t {
+                           size_t& byte_count, bool const count_node) -> size_t {
   if (depth >= kMaxDepth) {
     consteval_compress_fail("yase-json: ct::decompress: depth limit exceeded");
   }
-  if (++node_count > kMaxDecompressedNodes) {
+  if (count_node && ++node_count > kMaxDecompressedNodes) {
     consteval_compress_fail("yase-json: ct::decompress: node limit exceeded");
   }
   if (key.empty() || key == "_") {
@@ -1086,9 +1109,17 @@ inline constexpr auto decompress_to_string(std::string_view const input) -> std:
 }
 
 template <FixedString Input>
-[[nodiscard]] consteval auto decompressed_size() -> size_t {
+[[nodiscard]] consteval auto decompress_to_buffer() -> ConstevalOutputBuffer {
   auto const result = decompress_to_string(Input.sv());
-  return result.size() + 1;
+  ConstevalOutputBuffer out{};
+  if (result.size() > out.data.size()) {
+    consteval_compress_fail("yase-json: ct::decompress: output exceeds internal buffer");
+  }
+  out.length = result.size();
+  for (size_t i = 0; i < result.size(); ++i) {
+    out.data[i] = result[i];
+  }
+  return out;
 }
 
 } // namespace detail
@@ -1102,14 +1133,13 @@ template <FixedString Input>
  */
 template <FixedString Input>
 [[nodiscard]] consteval auto compress() {
-  constexpr auto size = detail::compressed_size<Input>();
-  auto const result = detail::compress_to_string(Input.sv());
-  auto out = FixedString<size>{};
-  for (size_t i = 0; i < result.size(); ++i) {
-    out.buf[i] = result[i];
+  constexpr auto raw = detail::compress_to_buffer<Input>();
+  auto out = FixedString<raw.length + 1>{};
+  for (size_t i = 0; i < raw.length; ++i) {
+    out.buf[i] = raw.data[i];
   }
-  out.buf[result.size()] = '\0';
-  out.length = result.size();
+  out.buf[raw.length] = '\0';
+  out.length = raw.length;
   return out;
 }
 
@@ -1122,14 +1152,13 @@ template <FixedString Input>
  */
 template <FixedString Input>
 [[nodiscard]] consteval auto decompress() {
-  constexpr auto size = detail::decompressed_size<Input>();
-  auto const result = detail::decompress_to_string(Input.sv());
-  auto out = FixedString<size>{};
-  for (size_t i = 0; i < result.size(); ++i) {
-    out.buf[i] = result[i];
+  constexpr auto raw = detail::decompress_to_buffer<Input>();
+  auto out = FixedString<raw.length + 1>{};
+  for (size_t i = 0; i < raw.length; ++i) {
+    out.buf[i] = raw.data[i];
   }
-  out.buf[result.size()] = '\0';
-  out.length = result.size();
+  out.buf[raw.length] = '\0';
+  out.length = raw.length;
   return out;
 }
 

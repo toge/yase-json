@@ -253,6 +253,9 @@ inline auto FastCrusher::warm_up(std::string_view template_json) -> Result<void>
 }
 
 inline auto FastCrusher::try_crush(std::string_view input) -> Result<std::string> {
+  if (detail::contains_crush_delimiter(input)) {
+    return detail::err("Input contains reserved delimiter U+0001");
+  }
   if (input.size() > detail::kMaxCrushInputSize) {
     return detail::err("Crush input size limit exceeded");
   }
@@ -266,10 +269,6 @@ inline auto FastCrusher::try_crush(std::string_view input) -> Result<std::string
     return std::unexpected(std::move(string_result).error());
   }
   auto string = std::move(*string_result);
-  string.erase(
-    std::remove(string.begin(), string.end(), detail::JSON_CRUSH_DELIMITER),
-    string.end()
-  );
   string = detail::json_crush_swap(string);
 
   return apply_dictionary(std::move(string));
@@ -285,6 +284,9 @@ inline auto FastCrusher::reset() noexcept -> void {
 }
 
 inline auto FastCrusher::build_dictionary(std::string_view template_json) -> Result<std::string> {
+  if (detail::contains_crush_delimiter(template_json)) {
+    return detail::err("Input contains reserved delimiter U+0001");
+  }
   if (template_json.size() > detail::kMaxCrushInputSize) {
     return detail::err("Crush input size limit exceeded");
   }
@@ -293,10 +295,6 @@ inline auto FastCrusher::build_dictionary(std::string_view template_json) -> Res
     return std::unexpected(std::move(string_result).error());
   }
   auto string = std::move(*string_result);
-  string.erase(
-    std::remove(string.begin(), string.end(), detail::JSON_CRUSH_DELIMITER),
-    string.end()
-  );
   string = detail::json_crush_swap(string);
 
   auto crushed = detail::run_greedy_loop(

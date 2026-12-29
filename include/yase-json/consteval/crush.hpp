@@ -19,6 +19,7 @@ namespace yase_json::ct {
 namespace detail {
 
 using yase_json::detail::JSON_CRUSH_DELIMITER;
+using yase_json::detail::contains_crush_delimiter;
 using yase_json::detail::JSCrushResult;
 using yase_json::detail::OrderedCandidate;
 using yase_json::detail::RollingHash;
@@ -26,6 +27,7 @@ using yase_json::detail::encoded_uri_length;
 using yase_json::detail::greedy_non_overlapping_count;
 using yase_json::detail::has_unmatched_surrogate;
 using yase_json::detail::json_crush_swap;
+using yase_json::detail::ConstevalOutputBuffer;
 using yase_json::detail::kMaxCrushInputSize;
 using yase_json::detail::kMaxUncrushSize;
 using yase_json::detail::replace_all;
@@ -264,6 +266,9 @@ constexpr auto count_candidates(std::u16string_view const string, std::vector<Or
  * @return 圧縮結果
  */
 [[nodiscard]] consteval auto crush_to_string(std::string_view const input) -> std::string {
+  if (contains_crush_delimiter(input)) {
+    consteval_fail("yase-json: ct::crush: input contains reserved delimiter U+0001");
+  }
   if (input.size() > kMaxCrushInputSize) {
     consteval_fail("yase-json: ct::crush: input size limit exceeded");
   }
@@ -272,7 +277,6 @@ constexpr auto count_candidates(std::u16string_view const string, std::vector<Or
     consteval_fail("yase-json: ct::crush: invalid UTF-8 input");
   }
   auto string = std::move(*string_result);
-  string.erase(std::remove(string.begin(), string.end(), JSON_CRUSH_DELIMITER), string.end());
   string = json_crush_swap(string);
   auto crushed = js_crush_utf16(std::move(string));
   auto output = std::move(crushed.crushed);
@@ -377,14 +381,20 @@ template <FixedString Input>
 }
 
 /**
- * @brief uncrush 後の出力に必要なバッファ長を算出する
- * @tparam Input crush 済み入力
- * @return 終端 '\0' を含む必要バッファ長
+ * @brief crush 済み文字列を 1 回だけ復元して固定長バッファへ格納する
  */
 template <FixedString Input>
-[[nodiscard]] consteval auto uncrushed_size() -> size_t {
+[[nodiscard]] consteval auto uncrush_to_buffer() -> ConstevalOutputBuffer {
   auto const result = uncrush_to_string(Input.sv());
-  return result.size() + 1;
+  ConstevalOutputBuffer out{};
+  if (result.size() > out.data.size()) {
+    consteval_fail("yase-json: ct::uncrush: output exceeds internal buffer");
+  }
+  out.length = result.size();
+  for (size_t i = 0; i < result.size(); ++i) {
+    out.data[i] = result[i];
+  }
+  return out;
 }
 
 } // namespace detail
@@ -417,14 +427,13 @@ template <FixedString Input>
  */
 template <FixedString Input>
 [[nodiscard]] consteval auto uncrush() {
-  constexpr auto size = detail::uncrushed_size<Input>();
-  auto const result = detail::uncrush_to_string(Input.sv());
-  auto out = FixedString<size>{};
-  for (size_t i = 0; i < result.size(); ++i) {
-    out.buf[i] = result[i];
+  constexpr auto raw = detail::uncrush_to_buffer<Input>();
+  auto out = FixedString<raw.length + 1>{};
+  for (size_t i = 0; i < raw.length; ++i) {
+    out.buf[i] = raw.data[i];
   }
-  out.buf[result.size()] = '\0';
-  out.length = result.size();
+  out.buf[raw.length] = '\0';
+  out.length = raw.length;
   return out;
 }
 

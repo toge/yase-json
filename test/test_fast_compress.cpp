@@ -280,6 +280,24 @@ TEST_CASE("FastCompressor snapshot scope regression", "[fast_compress][regressio
   }
 }
 
+TEST_CASE("FastCrusher rejects reserved delimiter U+0001", "[fast_crush][regression]") {
+  auto const with_delim = std::string{"a"} + char(0x01) + "b";
+  yase_json::FastCrusher crusher;
+
+  auto const crushed = crusher.try_crush(with_delim);
+  REQUIRE_FALSE(crushed);
+  REQUIRE(crushed.error().message == "Input contains reserved delimiter U+0001");
+
+  auto const warmed = crusher.warm_up(with_delim);
+  REQUIRE_FALSE(warmed);
+  REQUIRE(warmed.error().message == "Input contains reserved delimiter U+0001");
+
+  REQUIRE(crusher.warm_up(R"({"a":"value","b":"value"})"));
+  auto const after_warm_up = crusher.try_crush(with_delim);
+  REQUIRE_FALSE(after_warm_up);
+  REQUIRE(after_warm_up.error().message == "Input contains reserved delimiter U+0001");
+}
+
 TEST_CASE("FastCrusher warm_up エラーと辞書適用のサイズ回帰", "[fast_crush][regression]") {
   SECTION("不正 UTF-8 の warm_up はエラーを返し、その後の正常入力で復旧できる") {
     yase_json::FastCrusher crusher;
