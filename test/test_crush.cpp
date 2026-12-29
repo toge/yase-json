@@ -172,3 +172,13 @@ TEST_CASE("crush and uncrush remain symmetric", "[crush]") {
     REQUIRE(*uncrushed == input);
   }
 }
+
+TEST_CASE("uncrush accepts crush output whose swapped form expands", "[crush]") {
+  auto input = std::string(40, '~');
+  auto const crushed = yase_json::try_crush(input);
+  REQUIRE(crushed);
+  auto const uncrushed =
+    yase_json::detail::uncrush_with_limit(*crushed, 64, yase_json::detail::kMaxUncrushWork);
+  REQUIRE(uncrushed);
+  REQUIRE(*uncrushed == input);
+}
