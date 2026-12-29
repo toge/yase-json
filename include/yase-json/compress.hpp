@@ -31,11 +31,11 @@ namespace yase_json {
   if (!prepared) {
     return std::unexpected(std::move(prepared).error());
   }
-  auto data = glz::generic{};
-  if (auto const ec = glz::read_json(data, prepared->view(json_str))) {
-    return detail::err("Failed to parse JSON: " + glz::format_error(ec, prepared->view(json_str)));
+  auto data = detail::parse_json_document(prepared->view(json_str));
+  if (!data) {
+    return std::unexpected(std::move(data).error());
   }
-  return detail::compress_generic(data, prepared->marker_prefix);
+  return detail::compress_generic(*data, prepared->marker_prefix);
 }
 
 } // namespace yase_json

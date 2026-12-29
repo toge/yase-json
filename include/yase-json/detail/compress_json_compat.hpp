@@ -5,8 +5,10 @@
 #include <cstddef>
 #include <expected>
 #include <functional>
+#include <limits>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -35,11 +37,26 @@ inline auto validate_finite_number(double const value, std::string_view const nu
   return value;
 }
 
+// vcpkg baseline で固定した glaze 同梱 fast_float は、桁あふれ・アンダーフロー時に
+// result_out_of_range を返しつつ有限値または inf を value へ格納する前提
+inline auto parse_json_double(std::string_view const token, double& value) noexcept -> std::errc {
+  auto const [ptr, ec] = glz::fast_float::from_chars(
+    token.data(), token.data() + token.size(), value, glz::fast_float::chars_format::json);
+  if (ptr != token.data() + token.size()) {
+    return std::errc::invalid_argument;
+  }
+  return ec;
+}
+
 // glaze 内蔵の数値パーサーでstrtod/std::stod を置き換える (freestanding 安全)
 inline auto parse_number(std::string_view number) -> result<double> {
   auto value = double{0};
   if (auto const ec = glz::read_json(value, number)) {
-    return err("Invalid number: " + std::string{number});
+    auto parsed = 1.0;
+    if (parse_json_double(number, parsed) != std::errc::result_out_of_range || parsed != 0.0) {
+      return err("Invalid number: " + std::string{number});
+    }
+    value = parsed;
   }
   return validate_finite_number(value, number);
 }
@@ -368,6 +385,130 @@ inline auto prepare_json(std::string_view const json) -> result<PreparedJson> {
     prepared.rewritten = true;
   }
   return prepared;
+}
+
+inline auto is_json_number_token(std::string_view const token) noexcept -> bool {
+  if (token.empty()) {
+    return false;
+  }
+  auto i = size_t{0};
+  if (token[i] == '-') {
+    ++i;
+    if (i == token.size()) {
+      return false;
+    }
+  }
+  if (token[i] == '0') {
+    ++i;
+    if (i < token.size() && token[i] >= '0' && token[i] <= '9') {
+      return false;
+    }
+  } else if (token[i] >= '1' && token[i] <= '9') {
+    while (i < token.size() && token[i] >= '0' && token[i] <= '9') {
+      ++i;
+    }
+  } else {
+    return false;
+  }
+  if (i < token.size() && token[i] == '.') {
+    ++i;
+    if (i == token.size() || token[i] < '0' || token[i] > '9') {
+      return false;
+    }
+    while (i < token.size() && token[i] >= '0' && token[i] <= '9') {
+      ++i;
+    }
+  }
+  if (i < token.size() && (token[i] == 'e' || token[i] == 'E')) {
+    ++i;
+    if (i < token.size() && (token[i] == '+' || token[i] == '-')) {
+      ++i;
+    }
+    if (i == token.size() || token[i] < '0' || token[i] > '9') {
+      return false;
+    }
+    while (i < token.size() && token[i] >= '0' && token[i] <= '9') {
+      ++i;
+    }
+  }
+  return i == token.size();
+}
+
+inline auto rewrite_underflow_numbers(std::string_view const json) -> std::pair<bool, std::string> {
+  auto out = std::string{};
+  auto changed = false;
+  auto copy_from = size_t{0};
+  auto in_string = false;
+  auto escaped = false;
+  for (size_t i = 0; i < json.size(); ++i) {
+    auto const ch = json[i];
+    if (in_string) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch == '\\') {
+        escaped = true;
+      } else if (ch == '"') {
+        in_string = false;
+      }
+      continue;
+    }
+    if (ch == '"') {
+      in_string = true;
+      continue;
+    }
+    if (ch != '-' && (ch < '0' || ch > '9')) {
+      continue;
+    }
+    auto j = i;
+    while (j < json.size()) {
+      auto const c = json[j];
+      if ((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E') {
+        ++j;
+      } else {
+        break;
+      }
+    }
+    auto const token = json.substr(i, j - i);
+    if (token.find_first_of(".eE") != std::string_view::npos && is_json_number_token(token)) {
+      auto value = 1.0;
+      if (parse_json_double(token, value) == std::errc::result_out_of_range && value == 0.0) {
+        if (!changed) {
+          changed = true;
+          out.reserve(json.size());
+        }
+        out.append(json.substr(copy_from, i - copy_from));
+        out.push_back('0');
+        out.append(token.size() - 1, ' ');
+        copy_from = j;
+      }
+    }
+    i = j - 1;
+  }
+  if (!changed) {
+    return {false, {}};
+  }
+  out.append(json.substr(copy_from));
+  return {true, std::move(out)};
+}
+
+inline auto parse_json_document(std::string_view const view) -> result<glz::generic> {
+  auto data = glz::generic{};
+  auto const ec = glz::read_json(data, view);
+  if (!ec) {
+    return data;
+  }
+  if (ec.ec != glz::error_code::parse_number_failure) {
+    return err("Failed to parse JSON: " + glz::format_error(ec, view));
+  }
+  data = glz::generic{};
+  auto const [changed, rewritten] = rewrite_underflow_numbers(view);
+  if (!changed) {
+    return err("Failed to parse JSON: " + glz::format_error(ec, view));
+  }
+  if (auto const retry_ec = glz::read_json(data, rewritten)) {
+    return err("Failed to parse JSON: " + glz::format_error(retry_ec, view));
+  }
+  return data;
 }
 
 inline auto encode_number(double const value) -> result<std::string> {

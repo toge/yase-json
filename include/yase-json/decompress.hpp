@@ -91,7 +91,7 @@ inline auto make_integer_node(std::string_view digits, bool const negative) -> r
   auto node = json_generic{};
   if (negative) {
     if (value == 0) {
-      return make_node(-0.0);
+      return make_node(0.0);
     }
     if (value > (uint64_t{1} << 63)) {
       return parse_double();
@@ -129,7 +129,7 @@ inline auto decode_number(std::string_view encoded, size_t& byte_count) -> resul
     }
     return make_integer_node(*integer, negative);
   }
-  return s_to_num(encoded.substr(2)).transform([](double const v) { return make_node(v); });
+  return s_to_num(encoded.substr(2)).transform([](double const v) { return make_node(v == 0.0 ? 0.0 : v); });
 }
 
 inline auto decode_special_number(std::string_view encoded) -> result<json_generic> {

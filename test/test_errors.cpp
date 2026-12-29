@@ -296,6 +296,43 @@ TEST_CASE("decode_special_number strict matching and JSON compatibility", "[erro
   }
 }
 
+TEST_CASE("FastCompressor accepts underflow numbers", "[fast_compress]") {
+  auto const json = std::string{R"({"x":1e-400})"};
+  auto const expected = yase_json::try_compress(json);
+  REQUIRE(expected);
+
+  yase_json::FastCompressor compressor;
+  auto const first = compressor.try_compress(json);
+  REQUIRE(first);
+  REQUIRE(*first == *expected);
+
+  auto const decompressed = yase_json::try_decompress(*first);
+  REQUIRE(decompressed);
+  REQUIRE(*decompressed == R"({"x":0})");
+
+  auto const second = compressor.try_compress(json);
+  REQUIRE(second);
+  REQUIRE(*second == *expected);
+}
+
+TEST_CASE("underflow numbers work inside arrays and objects", "[compress]") {
+  auto const roundtrip = [](std::string_view json, std::string_view expected) {
+    auto const compressed = yase_json::try_compress(json);
+    REQUIRE(compressed);
+    auto const decompressed = yase_json::try_decompress(*compressed);
+    REQUIRE(decompressed);
+    REQUIRE(*decompressed == expected);
+  };
+  roundtrip(R"([1e-400,-1e-400])", "[0,0]");
+  roundtrip(R"({"a":1e-400,"b":[-1e-400,2.4703282292062327e-324]})",
+            R"({"a":0,"b":[0,0]})");
+  roundtrip(R"({"big":9007199254740992,"small":1e-400})",
+            R"({"big":9007199254740992,"small":0})");
+
+  auto const mixed = yase_json::try_compress(R"([1e-400,1e400])");
+  REQUIRE_FALSE(mixed);
+}
+
 TEST_CASE("Compressor rejects invalid input", "[error][compress]") {
   SECTION("invalid JSON returns error") {
     auto result1 = yase_json::try_compress("not json");

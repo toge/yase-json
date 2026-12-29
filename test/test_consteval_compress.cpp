@@ -108,7 +108,6 @@ TEST_CASE("consteval compress and decompress roundtrip", "[consteval_compress]")
     (void)check_ct_roundtrip<"true">();
     (void)check_ct_roundtrip<"false">();
     (void)check_ct_roundtrip<"0">();
-    (void)check_ct_roundtrip<"-0">();
     (void)check_ct_roundtrip<"123">();
     (void)check_ct_roundtrip<"-42">();
     (void)check_ct_roundtrip<"1.25">();
@@ -272,3 +271,68 @@ TEST_CASE("consteval compress accepts frozenchars::FrozenString NTTP", "[constev
   static_assert(direct_decompressed.sv() == R"({"a":1,"b":[2,3]})");
 }
 #endif
+
+TEST_CASE("consteval compress accepts IEEE 754 underflow numbers", "[consteval_compress]") {
+  SECTION("underflow in consteval roundtrip and runtime compatibility") {
+    constexpr auto compressed = yase_json::ct::compress<"1e-400">();
+
+    auto const runtime_decompressed = yase_json::try_decompress(compressed.sv());
+    REQUIRE(runtime_decompressed);
+    REQUIRE(*runtime_decompressed == "0");
+
+    constexpr auto ct_decompressed = yase_json::ct::decompress<compressed>();
+    REQUIRE(ct_decompressed.sv() == "1.0e-400");
+
+    auto const runtime_compressed = yase_json::try_compress("1e-400");
+    REQUIRE(runtime_compressed);
+    REQUIRE(*runtime_compressed == R"([["n|0"],"0"])");
+  }
+
+  SECTION("negative underflow normalizes to zero in runtime decompression") {
+    constexpr auto compressed = yase_json::ct::compress<"-1e-400">();
+    auto const decompressed = yase_json::try_decompress(compressed.sv());
+    REQUIRE(decompressed);
+    REQUIRE(*decompressed == "0");
+
+    auto const runtime_compressed = yase_json::try_compress("-1e-400");
+    REQUIRE(runtime_compressed);
+    REQUIRE(*runtime_compressed == R"([["n|0"],"0"])");
+  }
+
+  SECTION("negative integer zero normalizes to zero in runtime decompression") {
+    auto const decompressed = yase_json::try_decompress(R"([["n|-0"],"0"])");
+    REQUIRE(decompressed);
+    REQUIRE(*decompressed == "0");
+
+    constexpr auto rounded_integer_zero = yase_json::ct::compress<"-0">();
+    auto const runtime_decompressed = yase_json::try_decompress(rounded_integer_zero.sv());
+    REQUIRE(runtime_decompressed);
+    REQUIRE(*runtime_decompressed == "0");
+    constexpr auto ct_decompressed = yase_json::ct::decompress<rounded_integer_zero>();
+    REQUIRE((ct_decompressed.sv() == "-0" || ct_decompressed.sv() == "0"));
+  }
+
+  SECTION("underflow without exponent is accepted at runtime and consteval") {
+    auto const json = std::string{"0."} + std::string(400, '0') + "1";
+    auto const compressed = yase_json::try_compress(json);
+    REQUIRE(compressed);
+    auto const decompressed = yase_json::try_decompress(*compressed);
+    REQUIRE(decompressed);
+    REQUIRE(*decompressed == "0");
+
+    constexpr auto const_compressed = yase_json::ct::compress<R"(0.00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001)">();
+    auto const const_decompressed = yase_json::try_decompress(const_compressed.sv());
+    REQUIRE(const_decompressed);
+    REQUIRE(*const_decompressed == "0");
+  }
+
+  SECTION("positive subnormal boundary remains accepted") {
+    (void)check_ct_roundtrip<"5e-324">();
+  }
+
+  SECTION("overflow is still rejected by consteval range validation") {
+    static_assert(!yase_json::ct::detail::validate_double_range("1e400"));
+    static_assert(yase_json::ct::detail::validate_double_range("2.4703282292062327e-324"));
+    static_assert(yase_json::ct::detail::validate_double_range("2.4703282292062328e-324"));
+  }
+}
