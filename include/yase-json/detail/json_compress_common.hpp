@@ -105,6 +105,16 @@ inline constexpr auto parse_u64_digits(std::string_view digits) noexcept -> uint
   return value;
 }
 
+inline constexpr auto count_delimiters(std::string_view const value) noexcept -> size_t {
+  auto count = size_t{0};
+  for (auto const ch : value) {
+    if (ch == '|') {
+      ++count;
+    }
+  }
+  return count;
+}
+
 inline constexpr auto split_preserving_empty(std::string_view value) -> std::vector<std::string_view> {
   auto parts = std::vector<std::string_view>{};
   auto begin = size_t{0};
