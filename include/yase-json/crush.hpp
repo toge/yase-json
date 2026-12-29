@@ -185,6 +185,9 @@ inline constexpr auto js_crush_utf16 = [](std::u16string string, int64_t const m
 } // namespace detail
 
 [[nodiscard]] inline auto try_crush(std::string_view input) -> Result<std::string> {
+  if (input.size() > detail::kMaxCrushInputSize) {
+    return detail::err("Crush input size limit exceeded");
+  }
   auto string_result = detail::utf8_to_utf16(input);
   if (!string_result) {
     return std::unexpected(std::move(string_result).error());

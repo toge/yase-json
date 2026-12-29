@@ -26,6 +26,7 @@ using yase_json::detail::encoded_uri_length;
 using yase_json::detail::greedy_non_overlapping_count;
 using yase_json::detail::has_unmatched_surrogate;
 using yase_json::detail::json_crush_swap;
+using yase_json::detail::kMaxCrushInputSize;
 using yase_json::detail::kMaxUncrushSize;
 using yase_json::detail::replace_all;
 using yase_json::detail::replace_all_with_char;
@@ -261,6 +262,9 @@ constexpr auto count_candidates(std::u16string_view const string, std::vector<Or
  * @return 圧縮結果
  */
 [[nodiscard]] consteval auto crush_to_string(std::string_view const input) -> std::string {
+  if (input.size() > kMaxCrushInputSize) {
+    consteval_fail("yase-json: ct::crush: input size limit exceeded");
+  }
   auto string_result = utf8_to_utf16(input);
   if (!string_result) {
     consteval_fail("yase-json: ct::crush: invalid UTF-8 input");

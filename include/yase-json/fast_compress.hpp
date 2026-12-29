@@ -234,6 +234,9 @@ private:
 // --- FastCrusher 実装 ---
 
 inline auto FastCrusher::warm_up(std::string_view template_json) -> Result<void> {
+  if (template_json.size() > detail::kMaxCrushInputSize) {
+    return detail::err("Crush input size limit exceeded");
+  }
   reset();
   auto result = build_dictionary(template_json);
   if (!result) {
@@ -243,6 +246,9 @@ inline auto FastCrusher::warm_up(std::string_view template_json) -> Result<void>
 }
 
 inline auto FastCrusher::try_crush(std::string_view input) -> Result<std::string> {
+  if (input.size() > detail::kMaxCrushInputSize) {
+    return detail::err("Crush input size limit exceeded");
+  }
   if (!dictionary_built_) {
     reset();
     return build_dictionary(input);
@@ -272,6 +278,9 @@ inline auto FastCrusher::reset() noexcept -> void {
 }
 
 inline auto FastCrusher::build_dictionary(std::string_view template_json) -> Result<std::string> {
+  if (template_json.size() > detail::kMaxCrushInputSize) {
+    return detail::err("Crush input size limit exceeded");
+  }
   auto string_result = detail::utf8_to_utf16(template_json);
   if (!string_result) {
     return std::unexpected(std::move(string_result).error());
