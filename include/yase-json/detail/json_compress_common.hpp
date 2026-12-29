@@ -18,6 +18,8 @@ inline constexpr auto MAX_SAFE_INTEGER = std::string_view{"9007199254740991"};
 inline constexpr auto kMaxDepth = size_t{512};
 inline constexpr auto kMaxDecompressedNodes = size_t{1'000'000};
 inline constexpr auto kMaxDecompressedBytes = size_t{64 * 1024 * 1024};
+inline constexpr auto kMaxBase62Digits = size_t{512};
+inline constexpr auto kMaxBase62DecimalDigits = size_t{918};
 
 inline constexpr auto decode_table = [] {
   auto table = std::array<uint8_t, 256>{};
@@ -82,6 +84,12 @@ inline constexpr auto to_base62(uint64_t value) -> std::string {
 inline constexpr auto from_base62(std::string_view encoded) -> result<uint64_t> {
   if (encoded.empty()) {
     return err("Empty base62 string");
+  }
+  if (encoded.size() > kMaxBase62Digits) {
+    return err("Base62 string too long");
+  }
+  if (encoded.size() > 1 && encoded.front() == '0') {
+    return err("Base62 string has leading zero");
   }
   auto value = uint64_t{0};
   for (auto const ch : encoded) {
@@ -224,9 +232,97 @@ inline constexpr auto add_decimal(std::string& digits, uint32_t const addend) ->
   }
 }
 
+inline constexpr auto kMaxNumberDecodeCost = kMaxDecompressedBytes + 1;
+
+inline constexpr auto add_decode_cost(size_t const total, size_t const part) noexcept -> size_t {
+  if (part >= kMaxNumberDecodeCost || total > kMaxNumberDecodeCost - part) {
+    return kMaxNumberDecodeCost;
+  }
+  return total + part;
+}
+
+inline constexpr auto base62_segment_cost(size_t const length) noexcept -> size_t {
+  if (length <= 11) {
+    return length + 1;
+  }
+  if (length > 8192) {
+    return kMaxNumberDecodeCost;
+  }
+  return length * length;
+}
+
+inline constexpr auto number_decode_cost(std::string_view encoded) noexcept -> size_t {
+  auto cost = size_t{0};
+  auto segment_index = size_t{0};
+  auto pos = size_t{0};
+  while (pos <= encoded.size()) {
+    auto prefix = size_t{0};
+    if (pos < encoded.size() && encoded[pos] == '-' && (segment_index == 0 || segment_index == 2)) {
+      ++pos;
+      ++prefix;
+    }
+    if (pos < encoded.size() && encoded[pos] == ':') {
+      ++pos;
+      ++prefix;
+    }
+    while (pos < encoded.size() && encoded[pos] == '0') {
+      ++pos;
+      ++prefix;
+      if (prefix >= kMaxNumberDecodeCost) {
+        return kMaxNumberDecodeCost;
+      }
+    }
+    auto significant = size_t{0};
+    while (pos < encoded.size() && encoded[pos] != '.') {
+      ++pos;
+      ++significant;
+      if (significant > 8192) {
+        return kMaxNumberDecodeCost;
+      }
+    }
+    auto const effective = (significant == 0 && prefix > 0) ? size_t{1} : significant;
+    cost = add_decode_cost(cost, prefix);
+    if (cost >= kMaxNumberDecodeCost) {
+      return kMaxNumberDecodeCost;
+    }
+    cost = add_decode_cost(cost, base62_segment_cost(effective));
+    if (cost >= kMaxNumberDecodeCost) {
+      return kMaxNumberDecodeCost;
+    }
+    if (pos < encoded.size() && encoded[pos] == '.') {
+      ++pos;
+      ++segment_index;
+      continue;
+    }
+    break;
+  }
+  return cost;
+}
+
 inline constexpr auto base62_to_decimal(std::string_view encoded) -> result<std::string> {
   if (encoded.empty()) {
     return err("Empty base62 string");
+  }
+  encoded = strip_leading_zeroes(encoded);
+  if (encoded.size() > kMaxBase62Digits) {
+    return err("Base62 string too long");
+  }
+  if (encoded.size() <= 10) {
+    auto value = from_base62(encoded);
+    if (!value) {
+      return std::unexpected(std::move(value).error());
+    }
+    auto decimal = std::string{};
+    append_uint_decimal(decimal, *value);
+    return decimal;
+  }
+  if (encoded.size() == 11) {
+    auto value = from_base62(encoded);
+    if (value) {
+      auto decimal = std::string{};
+      append_uint_decimal(decimal, *value);
+      return decimal;
+    }
   }
   auto digits = std::string{"0"};
   for (auto const ch : encoded) {

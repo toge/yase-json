@@ -28,13 +28,20 @@ struct string_hash {
   }
 };
 
+inline auto validate_finite_number(double const value, std::string_view const number) -> result<double> {
+  if (!std::isfinite(value)) {
+    return err("Non-finite number: " + std::string{number});
+  }
+  return value;
+}
+
 // glaze 内蔵の数値パーサーでstrtod/std::stod を置き換える (freestanding 安全)
 inline auto parse_number(std::string_view number) -> result<double> {
   auto value = double{0};
   if (auto const ec = glz::read_json(value, number)) {
     return err("Invalid number: " + std::string{number});
   }
-  return value;
+  return validate_finite_number(value, number);
 }
 
 inline auto number_to_json_string(double const value) -> result<std::string> {

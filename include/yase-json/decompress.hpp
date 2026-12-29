@@ -107,7 +107,15 @@ inline auto make_integer_node(std::string_view digits, bool const negative) -> r
   return node;
 }
 
-inline auto decode_number(std::string_view encoded) -> result<json_generic> {
+inline auto decode_number(std::string_view encoded, size_t& byte_count) -> result<json_generic> {
+  if (byte_count >= kMaxDecompressedBytes) {
+    return err("Decompression byte limit exceeded");
+  }
+  auto const cost = number_decode_cost(encoded.substr(2));
+  if (cost > kMaxDecompressedBytes - byte_count) {
+    return err("Decompression byte limit exceeded");
+  }
+  byte_count += cost;
   auto remaining = encoded.substr(2);
   auto negative = false;
   if (!remaining.empty() && remaining.front() == '-') {
@@ -202,6 +210,10 @@ inline auto decode_schema(std::string_view key, glz::generic::array_t const& val
     return std::unexpected(std::move(encoded).error());
   }
   if (encoded->size() > 1 && encoded->substr(0, 2) == "a|") {
+    if (encoded->size() > kMaxDecompressedBytes - byte_count) {
+      return err("Decompression byte limit exceeded");
+    }
+    byte_count += encoded->size();
     if (*encoded == "a|") {
       return std::vector<std::string>{};
     }
@@ -311,14 +323,22 @@ inline auto decode(std::string_view key, glz::generic::array_t const& values, si
   if (encoded.size() > 1 && encoded[1] == '|') {
     switch (encoded[0]) {
       case 'a':
+        if (encoded.size() > kMaxDecompressedBytes - byte_count) {
+          return err("Decompression byte limit exceeded");
+        }
+        byte_count += encoded.size();
         return decode_array(encoded, values, depth, node_count, byte_count);
       case 'b':
         return decode_bool(encoded);
       case 'n':
-        return decode_number(encoded);
+        return decode_number(encoded, byte_count);
       case 'N':
         return decode_special_number(encoded);
       case 'o':
+        if (encoded.size() > kMaxDecompressedBytes - byte_count) {
+          return err("Decompression byte limit exceeded");
+        }
+        byte_count += encoded.size();
         return decode_object(encoded, values, depth, node_count, byte_count);
       case 's': {
         auto const length = encoded.size() - 2;
