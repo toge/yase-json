@@ -92,6 +92,118 @@ TEST_CASE("Compressor and Decompressor symmetry", "[compression]") {
   }
 }
 
+TEST_CASE("prepare_json rewrites only wide integer tokens outside strings", "[compression][regression]") {
+  auto const plain = std::string{R"({"s":"12345678901234567890","a":123456789012345})"};
+  auto const plain_prepared = yase_json::detail::prepare_json(plain);
+  REQUIRE(plain_prepared);
+  REQUIRE_FALSE(plain_prepared->rewritten);
+  REQUIRE(plain_prepared->marker_prefix.empty());
+  REQUIRE(plain_prepared->view(plain) == plain);
+
+  auto const wide_json = std::string{R"({"id":12345678901234567890})"};
+  auto const wide_prepared = yase_json::detail::prepare_json(wide_json);
+  REQUIRE(wide_prepared);
+  REQUIRE(wide_prepared->rewritten);
+  REQUIRE_FALSE(wide_prepared->marker_prefix.empty());
+  REQUIRE(wide_prepared->view(wide_json).find("\\u00") != std::string_view::npos);
+
+  auto const safe_json = std::string{R"({"id":9007199254740991})"};
+  auto const safe_prepared = yase_json::detail::prepare_json(safe_json);
+  REQUIRE(safe_prepared);
+  REQUIRE_FALSE(safe_prepared->rewritten);
+
+  auto const bad_json = std::string{R"([12345678901234567890, ])"};
+  REQUIRE_FALSE(yase_json::try_compress(bad_json));
+
+  auto const escaped = std::string{R"({"id":12345678901234567890,"s":"\u0000n|1"})"};
+  auto const escaped_prepared = yase_json::detail::prepare_json(escaped);
+  REQUIRE(escaped_prepared);
+  REQUIRE(escaped_prepared->marker_prefix != std::string(1, '\0'));
+
+  auto all_controls = std::string{R"({"id":12345678901234567890,"s":")"};
+  for (int code = 0; code < 0x20; ++code) {
+    if (code == '\b' || code == '\t' || code == '\n' || code == '\f' || code == '\r') {
+      continue;
+    }
+    constexpr auto hex = std::string_view{"0123456789abcdef"};
+    all_controls += "\\u00";
+    all_controls.push_back(hex[code >> 4]);
+    all_controls.push_back(hex[code & 0xF]);
+  }
+  all_controls += R"("})";
+  auto const controls_prepared = yase_json::detail::prepare_json(all_controls);
+  REQUIRE(controls_prepared);
+  REQUIRE(controls_prepared->rewritten);
+  REQUIRE(controls_prepared->marker_prefix.size() >= 2);
+
+  for (auto const* invalid : {
+         R"({"x":--1234567890123456})",
+         R"({"x":12345678-90123456})",
+         R"({"x":1234567890123456+1})",
+         R"({"x":1234567890123456-})",
+         R"({"id":01234567890123456})",
+         R"({"id":-01234567890123456})",
+         R"({1234567890123456:1})",
+         R"({"a":1, 1234567890123456 : 2})",
+       }) {
+    REQUIRE_FALSE(yase_json::try_compress(invalid));
+  }
+
+  auto const huge = std::string{"{\"id\":1"} + std::string(309, '0') + "}";
+  REQUIRE_FALSE(yase_json::try_compress(huge));
+}
+
+TEST_CASE("Runtime compression preserves 64-bit integer precision", "[compression][regression]") {
+  auto roundtrip = [](std::string_view json_str) -> std::string {
+    auto compressed = yase_json::try_compress(json_str);
+    REQUIRE(compressed);
+    auto decompressed = yase_json::try_decompress(*compressed);
+    REQUIRE(decompressed);
+    return *decompressed;
+  };
+
+  SECTION("uint64 beyond 2^53") {
+    REQUIRE(roundtrip(R"({"id":9007199254740992})") == R"({"id":9007199254740992})");
+    REQUIRE(roundtrip(R"({"id":9007199254740993})") == R"({"id":9007199254740993})");
+    REQUIRE(roundtrip(R"({"id":12345678901234567890})") == R"({"id":12345678901234567890})");
+    REQUIRE(roundtrip(R"({"id":18446744073709551615})") == R"({"id":18446744073709551615})");
+  }
+
+  SECTION("int64 beyond 2^53") {
+    REQUIRE(roundtrip(R"({"id":-9007199254740993})") == R"({"id":-9007199254740993})");
+    REQUIRE(roundtrip(R"({"id":-9223372036854775808})") == R"({"id":-9223372036854775808})");
+    REQUIRE(roundtrip(R"({"id":9223372036854775807})") == R"({"id":9223372036854775807})");
+  }
+
+  SECTION("beyond 64-bit range falls back to double precision") {
+    REQUIRE(roundtrip(R"({"id":18446744073709551616})") == R"({"id":18446744073709552000})");
+    REQUIRE(roundtrip(R"({"id":-9223372036854775809})") == R"({"id":-9223372036854776000})");
+  }
+
+  SECTION("exponent notation avoids the glaze u64 atoi bugs") {
+    REQUIRE(roundtrip(R"({"x":-10e18})") == R"({"x":-10000000000000000000})");
+    REQUIRE(roundtrip(R"({"x":1e0001})") == R"({"x":10})");
+    REQUIRE(roundtrip(R"({"x":1e0100})") == R"({"x":1E100})");
+    REQUIRE(roundtrip(R"({"x":-12345678901234e4})") == R"({"x":-123456789012340000})");
+  }
+
+  SECTION("wide integer mixed with exponent notation keeps both values") {
+    REQUIRE(roundtrip(R"({"id":12345678901234567890,"x":1e-3})") ==
+            R"({"id":12345678901234567890,"x":0.001})");
+    REQUIRE(roundtrip(R"({"id":-9007199254740993,"x":-10e18})") ==
+            R"({"id":-9007199254740993,"x":-10000000000000000000})");
+  }
+
+  SECTION("deep nesting is rejected safely") {
+    auto const deep = std::string(600, '[') + "12345678901234567890" + std::string(600, ']');
+    auto const compressed = yase_json::try_compress(deep);
+    REQUIRE_FALSE(compressed);
+
+    auto const decompressed = yase_json::try_decompress(std::string(600, '[') + std::string(600, ']'));
+    REQUIRE_FALSE(decompressed);
+  }
+}
+
 TEST_CASE("Compressor matches compress-json format", "[compression][compatibility]") {
   auto constexpr sample_json = R"({
   "key_0": 83.65503238356673,

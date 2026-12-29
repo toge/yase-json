@@ -123,6 +123,13 @@ TEST_CASE("consteval compress and decompress roundtrip", "[consteval_compress]")
     (void)check_ct_roundtrip<R"("")">();
   }
 
+  SECTION("runtime decompress preserves 64-bit integers from consteval compress") {
+    constexpr auto compressed = yase_json::ct::compress<R"({"id":12345678901234567890})">();
+    auto const decompressed = yase_json::try_decompress(compressed.sv());
+    REQUIRE(decompressed);
+    REQUIRE(*decompressed == R"({"id":12345678901234567890})");
+  }
+
   SECTION("containers and nesting") {
     (void)check_ct_roundtrip<"{}">();
     (void)check_ct_roundtrip<"[]">();

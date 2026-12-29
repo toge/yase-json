@@ -12,8 +12,9 @@
 
 namespace yase_json::detail {
 
-inline auto compress_generic(glz::generic const& data) -> result<std::string> {
+inline auto compress_generic(glz::generic const& data, std::string_view const marker_prefix = {}) -> result<std::string> {
   auto memory = CompressionMemory{};
+  memory.marker_prefix = std::string{marker_prefix};
   auto root_key = memory.add_value(data);
   if (!root_key) {
     return std::unexpected(std::move(root_key).error());
@@ -26,11 +27,15 @@ inline auto compress_generic(glz::generic const& data) -> result<std::string> {
 namespace yase_json {
 
 [[nodiscard]] inline auto try_compress(std::string_view json_str) -> Result<std::string> {
-  auto data = glz::generic{};
-  if (auto const ec = glz::read_json(data, json_str)) {
-    return detail::err("Failed to parse JSON: " + glz::format_error(ec, json_str));
+  auto prepared = detail::prepare_json(json_str);
+  if (!prepared) {
+    return std::unexpected(std::move(prepared).error());
   }
-  return detail::compress_generic(data);
+  auto data = glz::generic{};
+  if (auto const ec = glz::read_json(data, prepared->view(json_str))) {
+    return detail::err("Failed to parse JSON: " + glz::format_error(ec, prepared->view(json_str)));
+  }
+  return detail::compress_generic(data, prepared->marker_prefix);
 }
 
 } // namespace yase_json
