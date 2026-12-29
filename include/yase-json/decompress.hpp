@@ -45,7 +45,7 @@ inline auto decode_array(std::string_view encoded, glz::generic::array_t const& 
   auto array = json_generic::array_t{};
   array.reserve(std::min(parts.size() - 1, kMaxDecompressedNodes));
   for (auto const index : std::views::iota(size_t{1}, parts.size())) {
-    auto node = decode(parts[index], values, depth, node_count, byte_count, false);
+    auto node = decode(parts[index], values, depth + 1, node_count, byte_count, false);
     if (!node) {
       return node;
     }
@@ -131,6 +131,118 @@ inline auto decode_special_number(std::string_view encoded) -> result<json_gener
   return err("Unknown special number encoding");
 }
 
+inline auto decode_schema_plain_string(std::string_view encoded, size_t& byte_count) -> result<std::string> {
+  if (encoded.size() > 1 && encoded[1] == '|') {
+    switch (encoded[0]) {
+      case 's': {
+        auto const length = encoded.size() - 2;
+        if (length > kMaxDecompressedBytes - byte_count) {
+          return err("Decompression byte limit exceeded");
+        }
+        byte_count += length;
+        return std::string{encoded.substr(2)};
+      }
+      case 'a':
+      case 'b':
+      case 'n':
+      case 'N':
+      case 'o':
+        return err("Decoded object key schema must be a string or string array");
+      default:
+        break;
+    }
+  }
+  if (encoded.size() > kMaxDecompressedBytes - byte_count) {
+    return err("Decompression byte limit exceeded");
+  }
+  byte_count += encoded.size();
+  return std::string{encoded};
+}
+
+inline auto lookup_schema_encoded(std::string_view key, glz::generic::array_t const& values) -> result<std::string_view> {
+  auto index = from_base62(key);
+  if (!index) {
+    return std::unexpected(std::move(index).error());
+  }
+  if (*index >= values.size()) {
+    return err("Value key out of range");
+  }
+  auto const& encoded_node = values[*index];
+  if (!encoded_node.is_string()) {
+    return err("Encoded value must be a string");
+  }
+  return std::string_view{encoded_node.get<std::string>()};
+}
+
+inline auto decode_schema_key(std::string_view key, glz::generic::array_t const& values,
+                              size_t& byte_count) -> result<std::string> {
+  auto encoded = lookup_schema_encoded(key, values);
+  if (!encoded) {
+    return std::unexpected(std::move(encoded).error());
+  }
+  if (encoded->size() > 1 && (*encoded)[1] == '|') {
+    switch ((*encoded)[0]) {
+      case 'a':
+      case 'b':
+      case 'n':
+      case 'N':
+      case 'o':
+        return err("Decoded object key must be a string");
+      default:
+        break;
+    }
+  }
+  return decode_schema_plain_string(*encoded, byte_count);
+}
+
+inline auto decode_schema(std::string_view key, glz::generic::array_t const& values,
+                          size_t& node_count, size_t& byte_count) -> result<std::vector<std::string>> {
+  auto encoded = lookup_schema_encoded(key, values);
+  if (!encoded) {
+    return std::unexpected(std::move(encoded).error());
+  }
+  if (encoded->size() > 1 && encoded->substr(0, 2) == "a|") {
+    if (*encoded == "a|") {
+      return std::vector<std::string>{};
+    }
+    auto const key_count = count_delimiters(*encoded);
+    auto const max_nodes = kMaxDecompressedNodes - node_count;
+    if (key_count > max_nodes) {
+      return err("Decompression node limit exceeded");
+    }
+    node_count += key_count;
+    auto const parts = split_preserving_empty(*encoded);
+    auto keys = std::vector<std::string>{};
+    keys.reserve(parts.size() - 1);
+    for (auto const index : std::views::iota(size_t{1}, parts.size())) {
+      auto schema_key = decode_schema_key(parts[index], values, byte_count);
+      if (!schema_key) {
+        return std::unexpected(std::move(schema_key).error());
+      }
+      keys.emplace_back(std::move(*schema_key));
+    }
+    return keys;
+  }
+  if (encoded->size() > 1 && (*encoded)[1] == '|') {
+    switch ((*encoded)[0]) {
+      case 'b':
+      case 'n':
+      case 'N':
+      case 'o':
+        return err("Decoded object key schema must be a string or string array");
+      default:
+        break;
+    }
+  }
+  auto single = decode_schema_plain_string(*encoded, byte_count);
+  if (!single) {
+    return std::unexpected(std::move(single).error());
+  }
+  auto keys = std::vector<std::string>{};
+  keys.emplace_back(std::move(*single));
+  return keys;
+}
+
 inline auto decode_object(std::string_view encoded, glz::generic::array_t const& values, size_t const depth,
                           size_t& node_count, size_t& byte_count) -> result<json_generic> {
   if (encoded == "o|") {
@@ -148,25 +260,11 @@ inline auto decode_object(std::string_view encoded, glz::generic::array_t const&
     return err("Object encoding is malformed");
   }
 
-  auto decoded_keys = decode(parts[1], values, depth, node_count, byte_count, false);
+  auto decoded_keys = decode_schema(parts[1], values, node_count, byte_count);
   if (!decoded_keys) {
-    return decoded_keys;
+    return std::unexpected(std::move(decoded_keys).error());
   }
-  auto keys = std::vector<std::string>{};
-  if (decoded_keys->is_array()) {
-    auto const& key_array = decoded_keys->get<json_generic::array_t>();
-    keys.reserve(key_array.size());
-    for (auto const& key : key_array) {
-      if (!key.is_string()) {
-        return err("Decoded object key must be a string");
-      }
-      keys.emplace_back(key.get<std::string>());
-    }
-  } else if (decoded_keys->is_string()) {
-    keys.emplace_back(decoded_keys->get<std::string>());
-  } else {
-    return err("Decoded object key schema must be a string or string array");
-  }
+  auto keys = std::move(*decoded_keys);
 
   if (parts.size() - 2 != keys.size()) {
     return err("Object key/value count mismatch");
@@ -174,7 +272,7 @@ inline auto decode_object(std::string_view encoded, glz::generic::array_t const&
 
   auto object = json_generic::object_t{};
   for (auto const index : std::views::iota(size_t{0}, keys.size())) {
-    auto node = decode(parts[index + 2], values, depth, node_count, byte_count, false);
+    auto node = decode(parts[index + 2], values, depth + 1, node_count, byte_count, false);
     if (!node) {
       return node;
     }
@@ -186,7 +284,7 @@ inline auto decode_object(std::string_view encoded, glz::generic::array_t const&
 
 inline auto decode(std::string_view key, glz::generic::array_t const& values, size_t const depth,
                    size_t& node_count, size_t& byte_count, bool const count_node) -> result<json_generic> {
-  if (depth > kMaxDepth) {
+  if (depth >= kMaxDepth) {
     return err("Decompression depth limit exceeded");
   }
   if (count_node && ++node_count > kMaxDecompressedNodes) {
@@ -213,7 +311,7 @@ inline auto decode(std::string_view key, glz::generic::array_t const& values, si
   if (encoded.size() > 1 && encoded[1] == '|') {
     switch (encoded[0]) {
       case 'a':
-        return decode_array(encoded, values, depth + 1, node_count, byte_count);
+        return decode_array(encoded, values, depth, node_count, byte_count);
       case 'b':
         return decode_bool(encoded);
       case 'n':
@@ -221,7 +319,7 @@ inline auto decode(std::string_view key, glz::generic::array_t const& values, si
       case 'N':
         return decode_special_number(encoded);
       case 'o':
-        return decode_object(encoded, values, depth + 1, node_count, byte_count);
+        return decode_object(encoded, values, depth, node_count, byte_count);
       case 's': {
         auto const length = encoded.size() - 2;
         if (length > kMaxDecompressedBytes - byte_count) {

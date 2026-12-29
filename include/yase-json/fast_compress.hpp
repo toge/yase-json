@@ -159,7 +159,7 @@ inline auto FastCompressor::encode_object(glz::generic::object_t const& object) 
   for (auto const& [key, child] : object) {
     std::ignore = key;
     encoded.push_back('|');
-    auto value_key = memory_.add_value(child);
+    auto value_key = memory_.add_value(child, false, 1);
     if (!value_key) {
       return std::unexpected(std::move(value_key).error());
     }

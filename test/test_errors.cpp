@@ -83,6 +83,18 @@ TEST_CASE("Decompressor rejects malformed inputs", "[error][decompress]") {
     REQUIRE(result.error().message.find("Unknown boolean") != std::string::npos);
   }
 
+  SECTION("self-referential and nested object schemas are rejected without recursion") {
+    for (auto const* compressed : {
+           R"([["o|0"],"0"])",
+           R"([["o|1","a|0"],"0"])",
+           R"([["o|1","a|1"],"0"])",
+           R"([["o|1|3","a|2","a|3","s|k"],"0"])",
+         }) {
+      auto result = yase_json::try_decompress(compressed);
+      REQUIRE_FALSE(result);
+    }
+  }
+
   SECTION("unknown special number encoding") {
     auto compressed = std::string(R"([["N|x"],"0"])");
     auto result = yase_json::try_decompress(compressed);
@@ -307,6 +319,55 @@ TEST_CASE("try_uncrush rejects malformed input and expansion bombs", "[error][cr
   }
 }
 
+TEST_CASE("decompression depth limit boundary is consistent", "[error][decompress]") {
+  auto decode_at = [](char const* compressed, size_t const depth) {
+    glz::generic root{};
+    REQUIRE(glz::read_json(root, compressed) == 0);
+    auto const& root_array = root.get<glz::generic::array_t>();
+    auto const& values = root_array[0].get<glz::generic::array_t>();
+    auto node_count = size_t{0};
+    auto byte_count = size_t{0};
+    return yase_json::detail::decode(root_array[1].get<std::string>(), values, depth,
+                                     node_count, byte_count);
+  };
+
+  SECTION("scalar boundary") {
+    REQUIRE(decode_at(R"([["b|T"],"0"])", 511));
+    auto const result = decode_at(R"([["b|T"],"0"])", 512);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message == "Decompression depth limit exceeded");
+  }
+
+  SECTION("empty array boundary") {
+    REQUIRE(decode_at(R"([["a|"],"0"])", 511));
+    auto const result = decode_at(R"([["a|"],"0"])", 512);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message == "Decompression depth limit exceeded");
+  }
+
+  SECTION("array child boundary") {
+    REQUIRE(decode_at(R"([["a|1","b|T"],"0"])", 510));
+    auto const result = decode_at(R"([["a|1","b|T"],"0"])", 511);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message == "Decompression depth limit exceeded");
+  }
+
+  SECTION("empty object boundary") {
+    REQUIRE(decode_at(R"([["o|"],"0"])", 511));
+    auto const result = decode_at(R"([["o|"],"0"])", 512);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message == "Decompression depth limit exceeded");
+  }
+
+  SECTION("object with schema and child boundary") {
+    auto const obj = R"([["a","a|0","n|1","o|1|2"],"3"])";
+    REQUIRE(decode_at(obj, 510));
+    auto const result = decode_at(obj, 511);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message == "Decompression depth limit exceeded");
+  }
+}
+
 TEST_CASE("decode_array rejects excessive delimiters before allocating", "[error][decompress]") {
   auto make_compressed = [](std::string const& encoded) {
     return std::string{"[[\""} + encoded + R"("],"0"])";
@@ -334,11 +395,11 @@ TEST_CASE("decode_array rejects excessive delimiters before allocating", "[error
     REQUIRE(result.error().message == "Decompression node limit exceeded");
   }
 
-  SECTION("nested self-referential object is rejected by committed node budget") {
+  SECTION("nested self-referential object schema is rejected") {
     auto const encoded = std::string{"o|0"} + std::string(499'999, '|');
     auto const result = yase_json::try_decompress(make_compressed(encoded));
     REQUIRE_FALSE(result);
-    REQUIRE(result.error().message == "Decompression node limit exceeded");
+    REQUIRE(result.error().message == "Decoded object key schema must be a string or string array");
   }
 
   SECTION("array at the exact node limit succeeds") {
