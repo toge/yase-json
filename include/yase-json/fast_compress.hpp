@@ -89,14 +89,18 @@ public:
 
 inline auto FastCompressor::try_compress(std::string_view json_str) -> Result<std::string> {
   last_schema_hit_ = false;
+  auto prepared = detail::prepare_json(json_str);
+  if (!prepared) {
+    return std::unexpected(std::move(prepared).error());
+  }
   auto data = glz::generic{};
-  if (auto const ec = glz::read_json(data, json_str)) {
-    return detail::err("Failed to parse JSON: " + glz::format_error(ec, json_str));
+  if (auto const ec = glz::read_json(data, prepared->view(json_str))) {
+    return detail::err("Failed to parse JSON: " + glz::format_error(ec, prepared->view(json_str)));
   }
 
   // オブジェクト以外の入力は通常の compress に委譲
   if (!data.is_object()) {
-    return detail::compress_generic(data);
+    return detail::compress_generic(data, prepared->marker_prefix);
   }
 
   // フィールド選択が有効な場合、オブジェクトをフィルタリング
@@ -122,6 +126,7 @@ inline auto FastCompressor::try_compress(std::string_view json_str) -> Result<st
   // 初回、またはキー集合が変化した場合
   if (!schema_cached_ || !keys_match_schema(object)) {
     reset();
+    memory_.marker_prefix = prepared->marker_prefix;
 
     // スキーマ関連のエントリのみを登録してスナップショットを取得
     cached_keys_.clear();
@@ -143,6 +148,7 @@ inline auto FastCompressor::try_compress(std::string_view json_str) -> Result<st
   memory_.values.resize(schema_snapshot_size_);
   memory_.value_cache = snapshot_value_cache_;
   memory_.schema_cache = snapshot_schema_cache_;
+  memory_.marker_prefix = prepared->marker_prefix;
 
   return encode_object(object);
 }
@@ -168,6 +174,7 @@ inline auto FastCompressor::reset() noexcept -> void {
   memory_.values.clear();
   memory_.value_cache.clear();
   memory_.schema_cache.clear();
+  memory_.marker_prefix.clear();
   schema_snapshot_size_ = 0;
   ++schema_generation_;
   schema_cached_ = false;
@@ -234,6 +241,9 @@ private:
 // --- FastCrusher 実装 ---
 
 inline auto FastCrusher::warm_up(std::string_view template_json) -> Result<void> {
+  if (template_json.size() > detail::kMaxCrushInputSize) {
+    return detail::err("Crush input size limit exceeded");
+  }
   reset();
   auto result = build_dictionary(template_json);
   if (!result) {
@@ -245,6 +255,9 @@ inline auto FastCrusher::warm_up(std::string_view template_json) -> Result<void>
 inline auto FastCrusher::try_crush(std::string_view input) -> Result<std::string> {
   if (detail::contains_crush_delimiter(input)) {
     return detail::err("Input contains reserved delimiter U+0001");
+  }
+  if (input.size() > detail::kMaxCrushInputSize) {
+    return detail::err("Crush input size limit exceeded");
   }
   if (!dictionary_built_) {
     reset();
@@ -273,6 +286,9 @@ inline auto FastCrusher::reset() noexcept -> void {
 inline auto FastCrusher::build_dictionary(std::string_view template_json) -> Result<std::string> {
   if (detail::contains_crush_delimiter(template_json)) {
     return detail::err("Input contains reserved delimiter U+0001");
+  }
+  if (template_json.size() > detail::kMaxCrushInputSize) {
+    return detail::err("Crush input size limit exceeded");
   }
   auto string_result = detail::utf8_to_utf16(template_json);
   if (!string_result) {

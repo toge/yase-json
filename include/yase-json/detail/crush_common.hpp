@@ -17,6 +17,8 @@ namespace yase_json::detail {
 inline constexpr auto JSON_CRUSH_DELIMITER = char16_t{u'\x0001'};
 /// @brief uncrush の展開結果サイズ上限
 inline constexpr auto kMaxUncrushSize = size_t{64 * 1024 * 1024};
+/// @brief crush の入力サイズ上限（候補構築のメモリ増幅に合わせた専用上限）
+inline constexpr auto kMaxCrushInputSize = size_t{1024 * 1024};
 
 /// @brief JSONCrush の予約区切り文字 U+0001 が入力に含まれるか判定する
 inline constexpr auto contains_crush_delimiter(std::string_view const input) noexcept -> bool {

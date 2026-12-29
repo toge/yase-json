@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <expected>
@@ -17,6 +18,8 @@
 #include "yase-json/detail/json_compress_common.hpp"
 
 namespace yase_json::detail {
+
+using json_generic = glz::generic_u64;
 
 struct string_hash {
   using is_transparent = void;
@@ -64,7 +67,7 @@ inline auto num_to_s(double const value) -> result<std::string> {
   auto number = std::move(*number_result);
   auto dot = number.find('.');
   if (dot == std::string::npos) {
-    auto const exp = number.find('e');
+    auto const exp = number.find_first_of("eE");
     if (exp == std::string::npos) {
       return int_str_to_s(number);
     }
@@ -74,7 +77,7 @@ inline auto num_to_s(double const value) -> result<std::string> {
 
   auto a = std::string_view{number}.substr(0, dot);
   auto remainder = std::string_view{number}.substr(dot + 1);
-  auto exp = remainder.find('e');
+  auto exp = remainder.find_first_of("eE");
   auto b = remainder.substr(0, exp);
   auto c = exp == std::string_view::npos ? std::string_view{} : remainder.substr(exp + 1);
 
@@ -149,6 +152,217 @@ inline auto s_to_num(std::string_view encoded) -> result<double> {
   return negative ? -*parsed : *parsed;
 }
 
+struct MarkerChoice {
+  int code = -1;
+  size_t length = 0;
+};
+
+inline constexpr auto hex_digit_value(char const c) noexcept -> int {
+  if (c >= '0' && c <= '9') {
+    return c - '0';
+  }
+  if (c >= 'a' && c <= 'f') {
+    return c - 'a' + 10;
+  }
+  if (c >= 'A' && c <= 'F') {
+    return c - 'A' + 10;
+  }
+  return -1;
+}
+
+inline auto choose_marker(std::string_view const json) -> MarkerChoice {
+  auto max_runs = std::array<size_t, 0x20>{};
+  auto current_runs = std::array<size_t, 0x20>{};
+  auto last_end = std::string_view::npos;
+  auto last_code = -1;
+  for (size_t i = 0; i < json.size();) {
+    if (i + 6 <= json.size() && json[i] == '\\' && json[i + 1] == 'u' &&
+        json[i + 2] == '0' && json[i + 3] == '0') {
+      auto const hi = hex_digit_value(json[i + 4]);
+      auto const lo = hex_digit_value(json[i + 5]);
+      if (hi >= 0 && hi <= 1 && lo >= 0) {
+        auto const code = hi * 16 + lo;
+        if (last_end == i && last_code == code) {
+          ++current_runs[code];
+        } else {
+          current_runs[code] = 1;
+        }
+        max_runs[code] = max_runs[code] > current_runs[code] ? max_runs[code] : current_runs[code];
+        last_end = i + 6;
+        last_code = code;
+        i += 6;
+        continue;
+      }
+    }
+    last_end = std::string_view::npos;
+    last_code = -1;
+    ++i;
+  }
+
+  auto best = MarkerChoice{};
+  for (int code = 0; code < 0x20; ++code) {
+    if (code == '\b' || code == '\t' || code == '\n' || code == '\f' || code == '\r') {
+      continue;
+    }
+    auto const length = max_runs[code] + 1;
+    if (best.code < 0 || length < best.length) {
+      best = {code, length};
+      if (length == 1) {
+        break;
+      }
+    }
+  }
+  return best;
+}
+
+inline auto is_wide_integer_token(std::string_view token) noexcept -> bool {
+  auto const negative = !token.empty() && token.front() == '-';
+  auto digits = negative ? token.substr(1) : token;
+  if (digits.size() < 16) {
+    return false;
+  }
+  if (digits.size() > 1 && digits.front() == '0') {
+    return false;
+  }
+  for (auto const c : digits) {
+    if (c < '0' || c > '9') {
+      return false;
+    }
+  }
+  if (digits.size() == 16 && digits <= MAX_SAFE_INTEGER) {
+    return false;
+  }
+  if (negative) {
+    if (digits.size() > 19) {
+      return false;
+    }
+    if (digits.size() == 19 && digits > std::string_view{"9223372036854775808"}) {
+      return false;
+    }
+  } else {
+    if (digits.size() > 20) {
+      return false;
+    }
+    if (digits.size() == 20 && digits > std::string_view{"18446744073709551615"}) {
+      return false;
+    }
+  }
+  return true;
+}
+
+inline auto encode_integer_lexeme(std::string_view token) -> std::string {
+  auto negative = false;
+  if (!token.empty() && token.front() == '-') {
+    negative = true;
+    token.remove_prefix(1);
+  }
+  auto encoded = std::string{"n|"};
+  if (negative && token != "0") {
+    encoded.push_back('-');
+  }
+  encoded += int_str_to_s(token);
+  return encoded;
+}
+
+struct PreparedJson {
+  std::string buffer{};
+  std::string marker_prefix{};
+  bool rewritten = false;
+
+  auto view(std::string_view const original) const noexcept -> std::string_view {
+    return rewritten ? std::string_view{buffer} : original;
+  }
+};
+
+inline auto followed_by_colon(std::string_view const json, size_t pos) noexcept -> bool {
+  while (pos < json.size()) {
+    auto const c = json[pos];
+    if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
+      break;
+    }
+    ++pos;
+  }
+  return pos < json.size() && json[pos] == ':';
+}
+
+// 64bit 整数の範囲に収まる 16 桁以上の平文整数リテラルを衝突しない文字列へ置換し、
+// glz::generic (f64) の安全なパーサーを通して数値リテラルを失わずに済ませる
+inline auto prepare_json(std::string_view const json) -> result<PreparedJson> {
+  auto prepared = PreparedJson{};
+  auto out = std::string{};
+  auto copy_from = size_t{0};
+  auto in_string = false;
+  auto escaped = false;
+  for (size_t i = 0; i < json.size(); ++i) {
+    auto const ch = json[i];
+    if (in_string) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch == '\\') {
+        escaped = true;
+      } else if (ch == '"') {
+        in_string = false;
+      }
+      continue;
+    }
+    if (ch == '"') {
+      in_string = true;
+      continue;
+    }
+    if (ch != '-' && (ch < '0' || ch > '9')) {
+      continue;
+    }
+
+    auto j = i;
+    auto has_dot = false;
+    auto has_exp = false;
+    auto digit_count = size_t{0};
+    while (j < json.size()) {
+      auto const c = json[j];
+      if (c >= '0' && c <= '9') {
+        ++digit_count;
+      } else if (c == '.') {
+        has_dot = true;
+      } else if (c == 'e' || c == 'E') {
+        has_exp = true;
+      } else if (c != '+' && c != '-') {
+        break;
+      }
+      ++j;
+    }
+    if (!has_dot && !has_exp && digit_count >= 16 &&
+        is_wide_integer_token(json.substr(i, j - i)) && !followed_by_colon(json, j)) {
+      if (prepared.marker_prefix.empty()) {
+        auto const choice = choose_marker(json);
+        if (choice.code < 0) {
+          return err("Unable to encode wide integer safely");
+        }
+        prepared.marker_prefix.assign(choice.length, static_cast<char>(choice.code));
+        out.reserve(json.size() + 32);
+      }
+      constexpr auto hex = std::string_view{"0123456789abcdef"};
+      auto const code = static_cast<unsigned char>(prepared.marker_prefix.front());
+      out.append(json.substr(copy_from, i - copy_from));
+      out.push_back('"');
+      for (size_t n = 0; n < prepared.marker_prefix.size(); ++n) {
+        out += "\\u00";
+        out.push_back(hex[code >> 4]);
+        out.push_back(hex[code & 0xF]);
+      }
+      out += encode_integer_lexeme(json.substr(i, j - i));
+      out.push_back('"');
+      copy_from = j;
+    }
+    i = j - 1;
+  }
+  if (!prepared.marker_prefix.empty()) {
+    out.append(json.substr(copy_from));
+    prepared.buffer = std::move(out);
+    prepared.rewritten = true;
+  }
+  return prepared;
+}
+
 inline auto encode_number(double const value) -> result<std::string> {
   if (!std::isfinite(value)) {
     return err("Non-finite numbers are not supported in JSON");
@@ -162,6 +376,7 @@ struct CompressionMemory {
                      string_hash, std::equal_to<>> value_cache{};
   std::unordered_map<std::string, std::string,
                      string_hash, std::equal_to<>> schema_cache{};
+  std::string marker_prefix{};
 
   auto get_value_key(std::string value) -> std::string {
     if (auto const it = value_cache.find(std::string_view{value}); it != value_cache.end()) {
@@ -263,7 +478,12 @@ struct CompressionMemory {
     }
 
     if (value.is_string()) {
-      return get_value_key(encode_string(value.get<std::string>()));
+      auto const& string_value = value.get<std::string>();
+      if (!marker_prefix.empty() && string_value.size() > marker_prefix.size() &&
+          string_value.compare(0, marker_prefix.size(), marker_prefix) == 0) {
+        return get_value_key(string_value.substr(marker_prefix.size()));
+      }
+      return get_value_key(encode_string(string_value));
     }
 
     return err("Unsupported JSON value");
