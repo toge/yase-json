@@ -5,7 +5,7 @@
 #include "yase-json/consteval/crush.hpp"
 #include "yase-json/crush.hpp"
 
-#if defined(YASE_JSON_HAS_FROZENCHARS) && __has_include(<frozenchars/literals.hpp>)
+#if __has_include(<frozenchars/literals.hpp>)
 #include <frozenchars/literals.hpp>
 #define YASE_JSON_TEST_HAS_FROZENCHARS_LITERALS 1
 #endif

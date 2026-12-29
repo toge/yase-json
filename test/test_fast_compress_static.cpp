@@ -5,6 +5,10 @@
 
 #include "yase-json/fast_compress.hpp"
 
+#ifdef YASE_JSON_HAS_FROZENCHARS
+#error "runtime headers must not auto-detect frozenchars"
+#endif
+
 static_assert(!std::is_convertible_v<yase_json::StaticFastCompressor<"name">*,
                                       yase_json::FastCompressor*>);
 

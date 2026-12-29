@@ -1,18 +1,71 @@
+#include <array>
 #include <catch2/catch_all.hpp>
+#include <cstddef>
 #include <glaze/glaze.hpp>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 
 #include "yase-json/compress.hpp"
 #include "yase-json/consteval/compress.hpp"
+#include "yase-json/consteval/crush.hpp"
 #include "yase-json/decompress.hpp"
 
-#if defined(YASE_JSON_HAS_FROZENCHARS) && __has_include(<frozenchars/literals.hpp>)
+#if __has_include(<frozenchars/literals.hpp>)
 #include <frozenchars/literals.hpp>
 #define YASE_JSON_TEST_HAS_FROZENCHARS_LITERALS 1
 #endif
 
 namespace {
+
+template <size_t N>
+struct MockFixedString {
+  std::array<char, N> buffer{};
+  size_t length = 0;
+
+  constexpr MockFixedString() noexcept = default;
+
+  constexpr MockFixedString(char const (&s)[N]) noexcept {
+    for (size_t i = 0; i < N - 1; ++i) {
+      buffer[i] = s[i];
+    }
+    buffer[N - 1] = '\0';
+    length = N - 1;
+  }
+
+  [[nodiscard]] constexpr auto sv() const noexcept -> std::string_view {
+    return {buffer.data(), length};
+  }
+};
+
+struct CharArrayBuffer {
+  char buffer[8]{};
+  [[nodiscard]] constexpr auto sv() const noexcept -> std::string_view { return {}; }
+};
+struct StringBuffer {
+  std::string buffer;
+  [[nodiscard]] constexpr auto sv() const noexcept -> std::string_view { return {}; }
+};
+struct IntArrayBuffer {
+  std::array<int, 2> buffer{};
+  [[nodiscard]] constexpr auto sv() const noexcept -> std::string_view { return {}; }
+};
+struct PairBuffer {
+  std::pair<char const*, size_t> buffer{};
+  [[nodiscard]] constexpr auto sv() const noexcept -> std::string_view { return {}; }
+};
+struct NoBufferType {
+  [[nodiscard]] constexpr auto sv() const noexcept -> std::string_view { return {}; }
+};
+
+static_assert(std::is_constructible_v<yase_json::FixedString<8>, MockFixedString<8>>);
+static_assert(!std::is_constructible_v<yase_json::FixedString<4>, MockFixedString<8>>);
+static_assert(!std::is_constructible_v<yase_json::FixedString<8>, CharArrayBuffer>);
+static_assert(!std::is_constructible_v<yase_json::FixedString<8>, StringBuffer>);
+static_assert(!std::is_constructible_v<yase_json::FixedString<8>, IntArrayBuffer>);
+static_assert(!std::is_constructible_v<yase_json::FixedString<8>, PairBuffer>);
+static_assert(!std::is_constructible_v<yase_json::FixedString<8>, NoBufferType>);
 
 auto json_equal(std::string_view const a, std::string_view const b) -> void {
   glz::generic parsed_a;
@@ -179,6 +232,23 @@ TEST_CASE("consteval decompress accepts runtime compress output", "[consteval_co
       R"([["unicode","a|0","😀é","o|1|2"],"3"])",
       R"({"unicode":"😀é"})">();
   }
+}
+
+TEST_CASE("FixedString accepts frozenchars-compatible NTTP without auto-detection", "[consteval_compress]") {
+  constexpr auto mock_crushed = yase_json::ct::crush<MockFixedString{"{\"a\":\"v\"}"}>();
+  static_assert(mock_crushed.sv() == yase_json::ct::crush<R"({"a":"v"})">().sv());
+
+  constexpr auto mock_compressed = yase_json::ct::compress<MockFixedString{R"({"a":1})"}>();
+  static_assert(mock_compressed.sv() == yase_json::ct::compress<R"({"a":1})">().sv());
+
+  constexpr auto mock_decompressed = yase_json::ct::decompress<mock_compressed>();
+  static_assert(mock_decompressed.sv() == R"({"a":1})");
+
+  constexpr auto mock_decompress_direct =
+    yase_json::ct::decompress<MockFixedString{R"([["a","a|0","n|1","o|1|2"],"3"])"}>();
+  static_assert(mock_decompress_direct.sv() == R"({"a":1})");
+
+  REQUIRE(mock_compressed.sv() == yase_json::ct::compress<R"({"a":1})">().sv());
 }
 
 #ifdef YASE_JSON_TEST_HAS_FROZENCHARS_LITERALS
