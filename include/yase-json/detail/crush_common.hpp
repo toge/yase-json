@@ -28,6 +28,11 @@ struct ConstevalOutputBuffer {
   size_t length = 0;
 };
 
+/// @brief JSONCrush の予約区切り文字 U+0001 が入力に含まれるか判定する
+inline constexpr auto contains_crush_delimiter(std::string_view const input) noexcept -> bool {
+  return input.find('\x01') != std::string_view::npos;
+}
+
 /// @brief JSONCrush の圧縮結果
 struct JSCrushResult {
   std::u16string crushed;
