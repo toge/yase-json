@@ -289,11 +289,12 @@ constexpr auto count_candidates(std::u16string_view const string, std::vector<Or
 /**
  * @brief crush 結果を保持する固定長バッファ
  * @tparam Input 入力の FixedString
- * @note swap で最大 2 倍、UTF-8 化で最大 3 倍、辞書・終端記号の余裕を含む上界
+ * @note swap で最大 2 倍、UTF-8 化で最大 3 倍、辞書追記 (最大 222 回 × 51 単位) と
+ *       split・終端記号の UTF-8 化余裕を含む上界
  */
 template <FixedString Input>
 struct crush_buffer {
-  static constexpr size_t MAX_LENGTH = Input.sv().size() * 6 + 704;
+  static constexpr size_t MAX_LENGTH = Input.sv().size() * 6 + 34'000;
   std::array<char, MAX_LENGTH> data{};
   size_t length = 0;
 };
