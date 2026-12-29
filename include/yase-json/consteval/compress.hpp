@@ -687,6 +687,18 @@ constexpr auto encode_number_lexeme(std::string_view const lexeme) -> std::strin
     frac = "0";
   }
 
+  auto is_zero_digits = [](std::string_view const digits) {
+    for (auto const c : digits) {
+      if (c != '0') {
+        return false;
+      }
+    }
+    return true;
+  };
+  if (is_zero_digits(integer) && is_zero_digits(frac)) {
+    return "n|0";
+  }
+
   check_decimal_component_length(integer);
   auto encoded = int_str_to_s(integer);
   check_encoded_component_length(encoded);
