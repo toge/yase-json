@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -22,6 +23,7 @@ using yase_json::detail::encode_string;
 using yase_json::detail::int_str_to_s;
 using yase_json::detail::kMaxDecompressedBytes;
 using yase_json::detail::kMaxDecompressedNodes;
+using yase_json::detail::ConstevalOutputBuffer;
 using yase_json::detail::kMaxDepth;
 using yase_json::detail::make_schema_signature;
 using yase_json::detail::reverse_string;
@@ -755,9 +757,17 @@ inline constexpr auto compress_to_string(std::string_view const input) -> std::s
 }
 
 template <FixedString Input>
-[[nodiscard]] consteval auto compressed_size() -> size_t {
+[[nodiscard]] consteval auto compress_to_buffer() -> ConstevalOutputBuffer {
   auto const result = compress_to_string(Input.sv());
-  return result.size() + 1;
+  ConstevalOutputBuffer out{};
+  if (result.size() > out.data.size()) {
+    consteval_compress_fail("yase-json: ct::compress: output exceeds internal buffer");
+  }
+  out.length = result.size();
+  for (size_t i = 0; i < result.size(); ++i) {
+    out.data[i] = result[i];
+  }
+  return out;
 }
 
 constexpr auto decode_compressed_number(std::string_view const encoded) -> std::string {
@@ -1012,9 +1022,17 @@ inline constexpr auto decompress_to_string(std::string_view const input) -> std:
 }
 
 template <FixedString Input>
-[[nodiscard]] consteval auto decompressed_size() -> size_t {
+[[nodiscard]] consteval auto decompress_to_buffer() -> ConstevalOutputBuffer {
   auto const result = decompress_to_string(Input.sv());
-  return result.size() + 1;
+  ConstevalOutputBuffer out{};
+  if (result.size() > out.data.size()) {
+    consteval_compress_fail("yase-json: ct::decompress: output exceeds internal buffer");
+  }
+  out.length = result.size();
+  for (size_t i = 0; i < result.size(); ++i) {
+    out.data[i] = result[i];
+  }
+  return out;
 }
 
 } // namespace detail
@@ -1028,14 +1046,13 @@ template <FixedString Input>
  */
 template <FixedString Input>
 [[nodiscard]] consteval auto compress() {
-  constexpr auto size = detail::compressed_size<Input>();
-  auto const result = detail::compress_to_string(Input.sv());
-  auto out = FixedString<size>{};
-  for (size_t i = 0; i < result.size(); ++i) {
-    out.buf[i] = result[i];
+  constexpr auto raw = detail::compress_to_buffer<Input>();
+  auto out = FixedString<raw.length + 1>{};
+  for (size_t i = 0; i < raw.length; ++i) {
+    out.buf[i] = raw.data[i];
   }
-  out.buf[result.size()] = '\0';
-  out.length = result.size();
+  out.buf[raw.length] = '\0';
+  out.length = raw.length;
   return out;
 }
 
@@ -1048,14 +1065,13 @@ template <FixedString Input>
  */
 template <FixedString Input>
 [[nodiscard]] consteval auto decompress() {
-  constexpr auto size = detail::decompressed_size<Input>();
-  auto const result = detail::decompress_to_string(Input.sv());
-  auto out = FixedString<size>{};
-  for (size_t i = 0; i < result.size(); ++i) {
-    out.buf[i] = result[i];
+  constexpr auto raw = detail::decompress_to_buffer<Input>();
+  auto out = FixedString<raw.length + 1>{};
+  for (size_t i = 0; i < raw.length; ++i) {
+    out.buf[i] = raw.data[i];
   }
-  out.buf[result.size()] = '\0';
-  out.length = result.size();
+  out.buf[raw.length] = '\0';
+  out.length = raw.length;
   return out;
 }
 
