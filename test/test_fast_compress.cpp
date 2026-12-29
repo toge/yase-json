@@ -82,6 +82,39 @@ TEST_CASE("FastCompressor の基本動作", "[fast_compress]") {
     verify_json_equal(input, *yase_json::try_decompress(fast_compressed));
   }
 
+  SECTION("2^53 を超える整数を丸めずに保持する") {
+    auto const input = R"({"id":12345678901234567890})";
+    auto compressed_result = compressor.try_compress(input);
+    REQUIRE(compressed_result);
+    auto decompressed_result = yase_json::try_decompress(*compressed_result);
+    REQUIRE(decompressed_result);
+    REQUIRE(*decompressed_result == input);
+  }
+
+  SECTION("スキーマキャッシュヒット経路でも 2^53 を超える整数を保持する") {
+    auto const first = compressor.try_compress(R"({"id":1})");
+    REQUIRE(first);
+
+    auto const input = R"({"id":12345678901234567890})";
+    auto const compressed_result = compressor.try_compress(input);
+    REQUIRE(compressed_result);
+    REQUIRE(compressor.last_schema_hit());
+    auto const decompressed_result = yase_json::try_decompress(*compressed_result);
+    REQUIRE(decompressed_result);
+    REQUIRE(*decompressed_result == input);
+  }
+
+  SECTION("set_fields 使用時も 2^53 を超える整数を保持する") {
+    yase_json::FastCompressor selective;
+    selective.set_fields({"id"});
+    auto const input = R"({"id":12345678901234567890,"name":"x"})";
+    auto const compressed_result = selective.try_compress(input);
+    REQUIRE(compressed_result);
+    auto const decompressed_result = yase_json::try_decompress(*compressed_result);
+    REQUIRE(decompressed_result);
+    REQUIRE(*decompressed_result == R"({"id":12345678901234567890})");
+  }
+
   SECTION("スキーマが固定されている場合、2回目以降の出力が安定する") {
     auto const input = R"({"key_0":42.0,"key_1":99.0})";
     auto compressed1_result = compressor.try_compress(input);

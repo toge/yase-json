@@ -140,11 +140,20 @@ TEST_CASE("crush output ordering regression", "[crush]") {
 TEST_CASE("crush candidate rebuild regression", "[crush]") {
   SECTION("Candidate rebuild path preserves exact current output") {
     auto const input = std::string{R"({"nested":{"x":"abababab","y":"abababab"}})" };
-    auto const expected = std::string{"('nested!('x*~y*))*!'----'-ab\u0001-*_"};
+    auto const expected = std::string{"('nested!('x*~y*))*!'abababab'\u0001*_"};
 
     auto result = yase_json::try_crush(input);
     REQUIRE(result);
     REQUIRE(*result == expected);
+  }
+}
+
+TEST_CASE("crush skips replacements with no net size reduction", "[crush]") {
+  SECTION("two occurrences of a 7-character pattern give delta zero") {
+    auto const input = std::string{"abcdefgabcdefg"};
+    auto const crushed = yase_json::try_crush(input);
+    REQUIRE(crushed);
+    REQUIRE(*crushed == "abcdefgabcdefg_");
   }
 }
 

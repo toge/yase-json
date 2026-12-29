@@ -26,6 +26,7 @@ using yase_json::detail::encoded_uri_length;
 using yase_json::detail::greedy_non_overlapping_count;
 using yase_json::detail::has_unmatched_surrogate;
 using yase_json::detail::json_crush_swap;
+using yase_json::detail::kMaxCrushInputSize;
 using yase_json::detail::kMaxUncrushSize;
 using yase_json::detail::replace_all;
 using yase_json::detail::replace_all_with_char;
@@ -202,12 +203,14 @@ constexpr auto count_candidates(std::u16string_view const string, std::vector<Or
     auto kept = std::vector<OrderedCandidate>{};
     kept.reserve(candidates.size());
     for (auto& candidate : candidates) {
-      auto delta = (candidate.count - 1) * candidate.encoded_length - (candidate.count + 1) * rep_len;
+      auto const base_delta =
+        (candidate.count - 1) * candidate.encoded_length - (candidate.count + 2) * rep_len;
+      if (base_delta <= 0) {
+        continue;
+      }
+      auto delta = base_delta;
       if (split_string.empty()) {
         delta -= delim_len;
-      }
-      if (delta <= 0) {
-        continue;
       }
       if (delta > best_delta) {
         best_delta = delta;
@@ -261,6 +264,9 @@ constexpr auto count_candidates(std::u16string_view const string, std::vector<Or
  * @return 圧縮結果
  */
 [[nodiscard]] consteval auto crush_to_string(std::string_view const input) -> std::string {
+  if (input.size() > kMaxCrushInputSize) {
+    consteval_fail("yase-json: ct::crush: input size limit exceeded");
+  }
   auto string_result = utf8_to_utf16(input);
   if (!string_result) {
     consteval_fail("yase-json: ct::crush: invalid UTF-8 input");
@@ -285,11 +291,12 @@ constexpr auto count_candidates(std::u16string_view const string, std::vector<Or
 /**
  * @brief crush 結果を保持する固定長バッファ
  * @tparam Input 入力の FixedString
- * @note swap で最大 2 倍、UTF-8 化で最大 3 倍、辞書・終端記号の余裕を含む上界
+ * @note swap で最大 2 倍、UTF-8 化で最大 3 倍、辞書追記 (最大 222 回 × 51 単位) と
+ *       split・終端記号の UTF-8 化余裕を含む上界
  */
 template <FixedString Input>
 struct crush_buffer {
-  static constexpr size_t MAX_LENGTH = Input.sv().size() * 6 + 704;
+  static constexpr size_t MAX_LENGTH = Input.sv().size() * 6 + 34'000;
   std::array<char, MAX_LENGTH> data{};
   size_t length = 0;
 };

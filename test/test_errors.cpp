@@ -7,6 +7,7 @@
 #include "yase-json/compress.hpp"
 #include "yase-json/decompress.hpp"
 #include "yase-json/crush.hpp"
+#include "yase-json/fast_compress.hpp"
 
 static_assert(std::is_same_v<yase_json::Error, yase_json::detail::error>);
 static_assert(std::is_same_v<yase_json::Result<std::string>, yase_json::detail::result<std::string>>);
@@ -251,6 +252,32 @@ TEST_CASE("crush/uncrush edge cases", "[error][crush]") {
     REQUIRE_FALSE(pair_result);
     REQUIRE(pair_result.error().message == "Invalid UTF-16");
   }
+}
+
+TEST_CASE("crush rejects input beyond size limit", "[error][crush]") {
+  auto const big = std::string(yase_json::detail::kMaxCrushInputSize + 1, 'a');
+
+  auto const crushed = yase_json::try_crush(big);
+  REQUIRE_FALSE(crushed);
+  REQUIRE(crushed.error().message == "Crush input size limit exceeded");
+
+  yase_json::FastCrusher crusher;
+  REQUIRE(crusher.warm_up(R"({"a":"value","b":"value"})"));
+
+  auto const fast_crushed = crusher.try_crush(big);
+  REQUIRE_FALSE(fast_crushed);
+  REQUIRE(fast_crushed.error().message == "Crush input size limit exceeded");
+
+  auto const failed_warm_up = crusher.warm_up(big);
+  REQUIRE_FALSE(failed_warm_up);
+  REQUIRE(failed_warm_up.error().message == "Crush input size limit exceeded");
+
+  auto const normal = R"({"a":"value2","b":"value2"})";
+  auto const normal_crushed = crusher.try_crush(normal);
+  REQUIRE(normal_crushed);
+  auto const uncrushed = yase_json::try_uncrush(*normal_crushed);
+  REQUIRE(uncrushed);
+  REQUIRE(*uncrushed == normal);
 }
 
 TEST_CASE("try_uncrush rejects malformed input and expansion bombs", "[error][crush]") {
