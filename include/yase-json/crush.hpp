@@ -128,12 +128,14 @@ auto run_greedy_loop(std::u16string string, int64_t const max_len, OnReplacement
     auto write_idx = size_t{0};
     for (auto read_idx = size_t{0}; read_idx < candidates.size(); ++read_idx) {
       auto& candidate = candidates[read_idx];
-      auto delta = (candidate.count - 1) * candidate.encoded_length - (candidate.count + 1) * rep_len;
+      auto const base_delta =
+        (candidate.count - 1) * candidate.encoded_length - (candidate.count + 2) * rep_len;
+      if (base_delta <= 0) {
+        continue;
+      }
+      auto delta = base_delta;
       if (split_string.empty()) {
         delta -= delim_len;
-      }
-      if (delta <= 0) {
-        continue;
       }
       if (delta > best_delta) {
         best_delta = delta;
