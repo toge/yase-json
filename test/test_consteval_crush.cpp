@@ -83,6 +83,12 @@ TEST_CASE("consteval crush matches official JSONCrush output", "[consteval_crush
     static_assert(crushed.sv() == "('nested!('arr![*,*]~obj!('a!1~b!1)))*1,2,3\001*_");
     REQUIRE(check_crush_parity<input>().sv() == "('nested!('arr![*,*]~obj!('a!1~b!1)))*1,2,3\001*_");
   }
+
+  SECTION("no net size reduction is not replaced") {
+    constexpr auto crushed = yase_json::ct::crush<"abcdefgabcdefg">();
+    static_assert(crushed.sv() == "abcdefgabcdefg_");
+    REQUIRE(check_crush_parity<"abcdefgabcdefg">().sv() == "abcdefgabcdefg_");
+  }
 }
 
 TEST_CASE("consteval crush matches runtime regressions", "[consteval_crush]") {
@@ -96,8 +102,8 @@ TEST_CASE("consteval crush matches runtime regressions", "[consteval_crush]") {
   SECTION("Candidate rebuild path preserves exact current output") {
     constexpr auto input = yase_json::FixedString{R"({"nested":{"x":"abababab","y":"abababab"}})"};
     constexpr auto crushed = yase_json::ct::crush<input>();
-    static_assert(crushed.sv() == "('nested!('x*~y*))*!'----'-ab\001-*_");
-    REQUIRE(check_crush_parity<input>().sv() == "('nested!('x*~y*))*!'----'-ab\001-*_");
+    static_assert(crushed.sv() == "('nested!('x*~y*))*!'abababab'\001*_");
+    REQUIRE(check_crush_parity<input>().sv() == "('nested!('x*~y*))*!'abababab'\001*_");
   }
 
   SECTION("U+0001 is removed like runtime") {

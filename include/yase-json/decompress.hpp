@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <expected>
+#include <limits>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -17,23 +19,23 @@
 namespace yase_json::detail {
 
 template <typename T>
-auto make_node(T&& v) -> glz::generic {
-  auto node = glz::generic{};
+auto make_node(T&& v) -> json_generic {
+  auto node = json_generic{};
   node = std::forward<T>(v);
   return node;
 }
 
 inline auto decode(std::string_view key, glz::generic::array_t const& values, size_t const depth,
-                   size_t& node_count, size_t& byte_count) -> result<glz::generic>;
+                   size_t& node_count, size_t& byte_count) -> result<json_generic>;
 
 inline auto decode_array(std::string_view encoded, glz::generic::array_t const& values, size_t const depth,
-                         size_t& node_count, size_t& byte_count) -> result<glz::generic> {
+                         size_t& node_count, size_t& byte_count) -> result<json_generic> {
   if (encoded == "a|") {
-    return make_node(glz::generic::array_t{});
+    return make_node(json_generic::array_t{});
   }
 
   auto const parts = split_preserving_empty(encoded);
-  auto array = glz::generic::array_t{};
+  auto array = json_generic::array_t{};
   array.reserve(parts.size() - 1);
   for (auto const index : std::views::iota(size_t{1}, parts.size())) {
     auto node = decode(parts[index], values, depth, node_count, byte_count);
@@ -46,7 +48,7 @@ inline auto decode_array(std::string_view encoded, glz::generic::array_t const& 
   return make_node(std::move(array));
 }
 
-inline auto decode_bool(std::string_view encoded) -> result<glz::generic> {
+inline auto decode_bool(std::string_view encoded) -> result<json_generic> {
   if (encoded == "b|T") {
     return make_node(true);
   }
@@ -56,11 +58,66 @@ inline auto decode_bool(std::string_view encoded) -> result<glz::generic> {
   return err("Unknown boolean encoding");
 }
 
-inline auto decode_number(std::string_view encoded) -> result<glz::generic> {
+inline auto make_integer_node(std::string_view digits, bool const negative) -> result<json_generic> {
+  auto parse_double = [&]() -> result<json_generic> {
+    auto signed_digits = std::string{};
+    if (negative && digits != "0") {
+      signed_digits.push_back('-');
+    }
+    signed_digits += digits;
+    auto parsed = parse_number(signed_digits);
+    if (!parsed) {
+      return std::unexpected(std::move(parsed).error());
+    }
+    return make_node(*parsed);
+  };
+
+  auto value = uint64_t{0};
+  for (auto const ch : digits) {
+    auto const digit = static_cast<uint64_t>(ch - '0');
+    if (value > (std::numeric_limits<uint64_t>::max() - digit) / 10) {
+      return parse_double();
+    }
+    value = value * 10 + digit;
+  }
+
+  auto node = json_generic{};
+  if (negative) {
+    if (value == 0) {
+      return make_node(-0.0);
+    }
+    if (value > (uint64_t{1} << 63)) {
+      return parse_double();
+    }
+    if (value == (uint64_t{1} << 63)) {
+      node = std::numeric_limits<int64_t>::min();
+    } else {
+      node = -static_cast<int64_t>(value);
+    }
+  } else {
+    node = value;
+  }
+  return node;
+}
+
+inline auto decode_number(std::string_view encoded) -> result<json_generic> {
+  auto remaining = encoded.substr(2);
+  auto negative = false;
+  if (!remaining.empty() && remaining.front() == '-') {
+    negative = true;
+    remaining.remove_prefix(1);
+  }
+  if (remaining.find('.') == std::string_view::npos) {
+    auto integer = s_to_int_str(remaining);
+    if (!integer) {
+      return std::unexpected(std::move(integer).error());
+    }
+    return make_integer_node(*integer, negative);
+  }
   return s_to_num(encoded.substr(2)).transform([](double const v) { return make_node(v); });
 }
 
-inline auto decode_special_number(std::string_view encoded) -> result<glz::generic> {
+inline auto decode_special_number(std::string_view encoded) -> result<json_generic> {
   if (encoded == "N|+" || encoded == "N|-" || encoded == "N|0") {
     return err("Special number encoding is not supported in JSON");
   }
@@ -68,9 +125,9 @@ inline auto decode_special_number(std::string_view encoded) -> result<glz::gener
 }
 
 inline auto decode_object(std::string_view encoded, glz::generic::array_t const& values, size_t const depth,
-                          size_t& node_count, size_t& byte_count) -> result<glz::generic> {
+                          size_t& node_count, size_t& byte_count) -> result<json_generic> {
   if (encoded == "o|") {
-    return make_node(glz::generic::object_t{});
+    return make_node(json_generic::object_t{});
   }
 
   auto const parts = split_preserving_empty(encoded);
@@ -84,7 +141,7 @@ inline auto decode_object(std::string_view encoded, glz::generic::array_t const&
   }
   auto keys = std::vector<std::string>{};
   if (decoded_keys->is_array()) {
-    auto const& key_array = decoded_keys->get<glz::generic::array_t>();
+    auto const& key_array = decoded_keys->get<json_generic::array_t>();
     keys.reserve(key_array.size());
     for (auto const& key : key_array) {
       if (!key.is_string()) {
@@ -102,7 +159,7 @@ inline auto decode_object(std::string_view encoded, glz::generic::array_t const&
     return err("Object key/value count mismatch");
   }
 
-  auto object = glz::generic::object_t{};
+  auto object = json_generic::object_t{};
   for (auto const index : std::views::iota(size_t{0}, keys.size())) {
     auto node = decode(parts[index + 2], values, depth, node_count, byte_count);
     if (!node) {
@@ -115,7 +172,7 @@ inline auto decode_object(std::string_view encoded, glz::generic::array_t const&
 }
 
 inline auto decode(std::string_view key, glz::generic::array_t const& values, size_t const depth,
-                   size_t& node_count, size_t& byte_count) -> result<glz::generic> {
+                   size_t& node_count, size_t& byte_count) -> result<json_generic> {
   if (depth > kMaxDepth) {
     return err("Decompression depth limit exceeded");
   }
