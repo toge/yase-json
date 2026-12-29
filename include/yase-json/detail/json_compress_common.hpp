@@ -48,7 +48,7 @@ inline constexpr auto strip_leading_zeroes(std::string_view digits) noexcept -> 
   return digits;
 }
 
-inline constexpr auto append_uint_decimal(std::string& output, size_t value) -> void {
+inline constexpr auto append_uint_decimal(std::string& output, uint64_t value) -> void {
   if (value == 0) {
     output.push_back('0');
     return;

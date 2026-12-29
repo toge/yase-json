@@ -3,6 +3,7 @@
 #include <string>
 #include <type_traits>
 
+#include "yase-json/decompress.hpp"
 #include "yase-json/fast_compress.hpp"
 
 #ifdef YASE_JSON_HAS_FROZENCHARS
@@ -25,4 +26,14 @@ TEST_CASE("StaticFastCompressor のフィールド選択", "[fast_compress]") {
   REQUIRE(compressed.find("gender") == std::string::npos);
   REQUIRE(compressed.find("name") != std::string::npos);
   REQUIRE(compressed.find("age") != std::string::npos);
+}
+
+TEST_CASE("StaticFastCompressor preserves 64-bit integers", "[fast_compress]") {
+  yase_json::StaticFastCompressor<"id"> compressor;
+  auto const input = R"({"id":12345678901234567890,"name":"x"})";
+  auto const compressed_result = compressor.try_compress(input);
+  REQUIRE(compressed_result);
+  auto const decompressed_result = yase_json::try_decompress(*compressed_result);
+  REQUIRE(decompressed_result);
+  REQUIRE(*decompressed_result == R"({"id":12345678901234567890})");
 }
