@@ -182,17 +182,20 @@ static_assert(restored.sv() == R"({"a":"value","b":"value"})");
 
 実行時ヘッダとは別ファイルなので、NTTP 版を使うファイルだけが include してください。
 
-`frozenchars` のヘッダが include パスに存在する場合（`__has_include` で自動検出）、
+利用側で `frozenchars` のヘッダを include している場合、
 `frozenchars::FrozenString` を NTTP として直接渡すこともできます。
 `frozenchars::literals` の `_fs` リテラルも同様に利用可能です。
+yase-json 自体は `frozenchars` を自動検出・include しません
+（実行時ヘッダ利用 TU との ODR 差異を避けるため）。
 
 ```cpp
+#include <frozenchars/literals.hpp>
+
 using namespace frozenchars::literals;
 constexpr auto crushed = yase_json::ct::crush<R"({"a":"value"})"_fs>();
 ```
 
-検出時は `YASE_JSON_HAS_FROZENCHARS` が定義されます。frozenchars がない環境でも
-従来どおり `yase_json::FixedString` または文字列リテラルで利用できます。
+frozenchars がない環境でも従来どおり `yase_json::FixedString` または文字列リテラルで利用できます。
 
 ### コンパイル時 構造圧縮 (NTTP)
 
@@ -216,8 +219,8 @@ static_assert(restored.sv() == R"({"a":1,"b":[2,3]})");
   検証仕様は実行時 `try_decompress()` と同じです（Base62 検証、深さ上限、ノード数・累計バイト上限、
   特殊数値の拒否など）。
 - 不正な UTF-8、不正な JSON、不正な圧縮形式はコンパイルエラーになります。
-- 入力には `yase_json::FixedString` または文字列リテラルを渡します。`frozenchars` がある環境では
-  `frozenchars::FrozenString` / `_fs` リテラルも NTTP として直接指定できます。
+- 入力には `yase_json::FixedString` または文字列リテラルを渡します。利用側で `frozenchars` を
+  include している場合は `frozenchars::FrozenString` / `_fs` リテラルも NTTP として直接指定できます。
 - `consteval` 評価はコンパイラの constexpr 上限の影響を受けるため、上の JSONCrush 節に記載した
   GCC / Clang / MSVC のフラグを必要に応じて利用してください。深いネスト（最大512）を扱う場合は
   `-fconstexpr-depth` の引き上げが必要になることもあります。
