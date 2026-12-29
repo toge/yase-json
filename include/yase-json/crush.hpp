@@ -185,12 +185,14 @@ inline constexpr auto js_crush_utf16 = [](std::u16string string, int64_t const m
 } // namespace detail
 
 [[nodiscard]] inline auto try_crush(std::string_view input) -> Result<std::string> {
+  if (detail::contains_crush_delimiter(input)) {
+    return detail::err("Input contains reserved delimiter U+0001");
+  }
   auto string_result = detail::utf8_to_utf16(input);
   if (!string_result) {
     return std::unexpected(std::move(string_result).error());
   }
   auto string = std::move(*string_result);
-  string.erase(std::remove(string.begin(), string.end(), detail::JSON_CRUSH_DELIMITER), string.end());
   string = detail::json_crush_swap(string);
   auto crushed = detail::js_crush_utf16(std::move(string));
   auto output = std::move(crushed.crushed);

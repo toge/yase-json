@@ -19,6 +19,7 @@ namespace yase_json::ct {
 namespace detail {
 
 using yase_json::detail::JSON_CRUSH_DELIMITER;
+using yase_json::detail::contains_crush_delimiter;
 using yase_json::detail::JSCrushResult;
 using yase_json::detail::OrderedCandidate;
 using yase_json::detail::RollingHash;
@@ -261,12 +262,14 @@ constexpr auto count_candidates(std::u16string_view const string, std::vector<Or
  * @return 圧縮結果
  */
 [[nodiscard]] consteval auto crush_to_string(std::string_view const input) -> std::string {
+  if (contains_crush_delimiter(input)) {
+    consteval_fail("yase-json: ct::crush: input contains reserved delimiter U+0001");
+  }
   auto string_result = utf8_to_utf16(input);
   if (!string_result) {
     consteval_fail("yase-json: ct::crush: invalid UTF-8 input");
   }
   auto string = std::move(*string_result);
-  string.erase(std::remove(string.begin(), string.end(), JSON_CRUSH_DELIMITER), string.end());
   string = json_crush_swap(string);
   auto crushed = js_crush_utf16(std::move(string));
   auto output = std::move(crushed.crushed);

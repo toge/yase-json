@@ -191,13 +191,11 @@ TEST_CASE("crush/uncrush edge cases", "[error][crush]") {
     REQUIRE(*uncrushed == "");
   }
 
-  SECTION("U+0001 is removed by crush (documented behavior)") {
+  SECTION("U+0001 reserved delimiter is rejected") {
     std::string with_delim = std::string("a") + char(0x01) + "b";
     auto crushed = yase_json::try_crush(with_delim);
-    REQUIRE(crushed);
-    auto uncrushed = yase_json::try_uncrush(*crushed);
-    REQUIRE(uncrushed);
-    REQUIRE(*uncrushed == "ab");
+    REQUIRE_FALSE(crushed);
+    REQUIRE(crushed.error().message == "Input contains reserved delimiter U+0001");
   }
 
   SECTION("invalid UTF-8 is rejected") {

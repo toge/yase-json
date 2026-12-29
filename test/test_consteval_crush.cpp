@@ -100,12 +100,6 @@ TEST_CASE("consteval crush matches runtime regressions", "[consteval_crush]") {
     REQUIRE(check_crush_parity<input>().sv() == "('nested!('x*~y*))*!'----'-ab\001-*_");
   }
 
-  SECTION("U+0001 is removed like runtime") {
-    constexpr auto input = yase_json::FixedString{"a\001b"};
-    constexpr auto crushed = yase_json::ct::crush<input>();
-    REQUIRE(crushed.sv().find('\001') == std::string_view::npos);
-    REQUIRE(check_crush_parity<input>().sv() == yase_json::ct::crush<"ab">().sv());
-  }
 }
 
 TEST_CASE("consteval crush and uncrush roundtrip", "[consteval_crush]") {
