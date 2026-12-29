@@ -171,7 +171,7 @@ constexpr auto restored = yase_json::ct::uncrush<crushed>();
 static_assert(restored.sv() == R"({"a":"value","b":"value"})");
 ```
 
-不正な UTF-8 入力や `uncrush` の不正入力はコンパイルエラーになります。`consteval` 評価は
+不正な UTF-8 入力や `uncrush` の不正入力はコンパイルエラーになります。`uncrush` の出力が内部バッファ上限 (64 KiB) を超える場合もコンパイルエラーになります。`consteval` 評価は
 コンパイラの constexpr 上限（ループ回数・演算数）の影響を受け、大きな JSON では
 コンパイルに失敗したり時間がかかったりすることがあります。必要に応じて以下のような
 フラグを利用側で指定してください。
@@ -219,6 +219,7 @@ static_assert(restored.sv() == R"({"a":1,"b":[2,3]})");
   検証仕様は実行時 `try_decompress()` と同じです（Base62 検証、深さ上限、ノード数・累計バイト上限、
   特殊数値の拒否など）。
 - 不正な UTF-8、不正な JSON、不正な圧縮形式はコンパイルエラーになります。
+- `compress` / `decompress` の出力が内部バッファ上限 (64 KiB) を超える場合もコンパイルエラーになります。
 - 入力には `yase_json::FixedString` または文字列リテラルを渡します。利用側で `frozenchars` を
   include している場合は `frozenchars::FrozenString` / `_fs` リテラルも NTTP として直接指定できます。
 - `consteval` 評価はコンパイラの constexpr 上限の影響を受けるため、上の JSONCrush 節に記載した

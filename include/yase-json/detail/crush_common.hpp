@@ -17,6 +17,14 @@ namespace yase_json::detail {
 inline constexpr auto JSON_CRUSH_DELIMITER = char16_t{u'\x0001'};
 /// @brief uncrush の展開結果サイズ上限
 inline constexpr auto kMaxUncrushSize = size_t{64 * 1024 * 1024};
+/// @brief consteval の compress / decompress / uncrush 出力バッファ上限
+inline constexpr auto kMaxConstevalOutputSize = size_t{64 * 1024};
+
+/// @brief consteval の単一評価結果を格納する共通バッファ
+struct ConstevalOutputBuffer {
+  std::array<char, kMaxConstevalOutputSize> data{};
+  size_t length = 0;
+};
 
 /// @brief JSONCrush の圧縮結果
 struct JSCrushResult {
