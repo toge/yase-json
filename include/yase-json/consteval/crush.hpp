@@ -203,12 +203,14 @@ constexpr auto count_candidates(std::u16string_view const string, std::vector<Or
     auto kept = std::vector<OrderedCandidate>{};
     kept.reserve(candidates.size());
     for (auto& candidate : candidates) {
-      auto delta = (candidate.count - 1) * candidate.encoded_length - (candidate.count + 1) * rep_len;
+      auto const base_delta =
+        (candidate.count - 1) * candidate.encoded_length - (candidate.count + 2) * rep_len;
+      if (base_delta <= 0) {
+        continue;
+      }
+      auto delta = base_delta;
       if (split_string.empty()) {
         delta -= delim_len;
-      }
-      if (delta <= 0) {
-        continue;
       }
       if (delta > best_delta) {
         best_delta = delta;
