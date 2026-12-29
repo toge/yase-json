@@ -336,3 +336,31 @@ TEST_CASE("consteval compress accepts IEEE 754 underflow numbers", "[consteval_c
     static_assert(yase_json::ct::detail::validate_double_range("2.4703282292062328e-324"));
   }
 }
+
+TEST_CASE("consteval compress normalizes zero-valued number lexemes", "[consteval_compress]") {
+  SECTION("negative zero forms normalize to n|0") {
+    constexpr auto negative_zero = yase_json::ct::compress<"-0">();
+    REQUIRE(negative_zero.sv() == R"([["n|0"],"0"])");
+    constexpr auto decompressed = yase_json::ct::decompress<negative_zero>();
+    REQUIRE(decompressed.sv() == "0");
+    auto const runtime_decompressed = yase_json::try_decompress(negative_zero.sv());
+    REQUIRE(runtime_decompressed);
+    REQUIRE(*runtime_decompressed == "0");
+
+    constexpr auto negative_zero_decimal = yase_json::ct::compress<"-0.0">();
+    REQUIRE(negative_zero_decimal.sv() == R"([["n|0"],"0"])");
+
+    constexpr auto negative_zero_exponent = yase_json::ct::compress<"-0.00e10">();
+    REQUIRE(negative_zero_exponent.sv() == R"([["n|0"],"0"])");
+
+    constexpr auto positive_zero_exponent = yase_json::ct::compress<"0e5">();
+    REQUIRE(positive_zero_exponent.sv() == R"([["n|0"],"0"])");
+  }
+
+  SECTION("non-zero negative numbers are preserved") {
+    constexpr auto compressed = yase_json::ct::compress<"-0.5">();
+    auto const runtime = yase_json::try_compress("-0.5");
+    REQUIRE(runtime);
+    REQUIRE(compressed.sv() == *runtime);
+  }
+}
