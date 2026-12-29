@@ -527,29 +527,99 @@ constexpr auto serialize_json(JsonDocument const& doc, size_t const index, std::
   }
 }
 
+struct ConstexprStringMap {
+  struct Entry {
+    std::string key{};
+    std::string value{};
+    bool occupied = false;
+  };
+
+  std::vector<Entry> table{};
+  size_t count = 0;
+
+  static constexpr auto hash(std::string_view const key) noexcept -> uint64_t {
+    auto value = uint64_t{14695981039346656037ull};
+    for (auto const raw : key) {
+      value ^= static_cast<unsigned char>(raw);
+      value *= uint64_t{1099511628211ull};
+    }
+    return value;
+  }
+
+  constexpr auto find(std::string_view const key) const -> std::string const* {
+    if (table.empty()) {
+      return nullptr;
+    }
+    auto const mask = table.size() - 1;
+    auto index = static_cast<size_t>(hash(key)) & mask;
+    while (table[index].occupied) {
+      if (table[index].key == key) {
+        return &table[index].value;
+      }
+      index = (index + 1) & mask;
+    }
+    return nullptr;
+  }
+
+  constexpr auto insert(std::string key, std::string value) -> void {
+    if (table.empty()) {
+      table.resize(16);
+    } else if ((count + 1) * 2 > table.size()) {
+      rehash(table.size() * 2);
+    }
+    auto const mask = table.size() - 1;
+    auto index = static_cast<size_t>(hash(key)) & mask;
+    while (table[index].occupied) {
+      if (table[index].key == key) {
+        table[index].value = std::move(value);
+        return;
+      }
+      index = (index + 1) & mask;
+    }
+    table[index].occupied = true;
+    table[index].key = std::move(key);
+    table[index].value = std::move(value);
+    ++count;
+  }
+
+  constexpr auto rehash(size_t const new_size) -> void {
+    auto old = std::move(table);
+    table = std::vector<Entry>(new_size);
+    count = 0;
+    auto const mask = table.size() - 1;
+    for (auto& entry : old) {
+      if (!entry.occupied) {
+        continue;
+      }
+      auto index = static_cast<size_t>(hash(entry.key)) & mask;
+      while (table[index].occupied) {
+        index = (index + 1) & mask;
+      }
+      table[index] = std::move(entry);
+      ++count;
+    }
+  }
+};
+
 struct CompressionMemory {
   std::vector<std::string> values;
-  std::vector<std::pair<std::string, std::string>> value_cache;
-  std::vector<std::pair<std::string, std::string>> schema_cache;
+  ConstexprStringMap value_cache;
+  ConstexprStringMap schema_cache;
 
   constexpr auto get_value_key(std::string value) -> std::string {
-    for (auto const& entry : value_cache) {
-      if (entry.first == value) {
-        return entry.second;
-      }
+    if (auto const* cached = value_cache.find(value)) {
+      return *cached;
     }
     auto const key = to_base62(values.size());
     values.push_back(std::move(value));
-    value_cache.emplace_back(values.back(), key);
+    value_cache.insert(values.back(), key);
     return key;
   }
 
   constexpr auto get_schema(std::vector<std::string> const& keys) -> std::string {
     auto signature = make_schema_signature(keys);
-    for (auto const& entry : schema_cache) {
-      if (entry.first == signature) {
-        return entry.second;
-      }
+    if (auto const* cached = schema_cache.find(signature)) {
+      return *cached;
     }
 
     auto encoded = std::string{"a"};
@@ -562,7 +632,7 @@ struct CompressionMemory {
     }
 
     auto const schema_key = get_value_key(std::move(encoded));
-    schema_cache.emplace_back(std::move(signature), schema_key);
+    schema_cache.insert(std::move(signature), schema_key);
     return schema_key;
   }
 };
