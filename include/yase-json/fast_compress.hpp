@@ -93,10 +93,11 @@ inline auto FastCompressor::try_compress(std::string_view json_str) -> Result<st
   if (!prepared) {
     return std::unexpected(std::move(prepared).error());
   }
-  auto data = glz::generic{};
-  if (auto const ec = glz::read_json(data, prepared->view(json_str))) {
-    return detail::err("Failed to parse JSON: " + glz::format_error(ec, prepared->view(json_str)));
+  auto data_result = detail::parse_json_document(prepared->view(json_str));
+  if (!data_result) {
+    return std::unexpected(std::move(data_result).error());
   }
+  auto data = std::move(*data_result);
 
   // オブジェクト以外の入力は通常の compress に委譲
   if (!data.is_object()) {

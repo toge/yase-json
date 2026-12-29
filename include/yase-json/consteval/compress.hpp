@@ -161,14 +161,8 @@ constexpr auto validate_double_range(std::string_view const number) -> bool {
   if (total_exponent > 308) {
     return false;
   }
-  if (total_exponent < -324) {
-    return false;
-  }
   if (total_exponent == 308) {
     return compare_significand(digits, "17976931348623158079") <= 0;
-  }
-  if (total_exponent == -324) {
-    return compare_significand(digits, "24703282292062327209") >= 0;
   }
   return true;
 }
