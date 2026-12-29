@@ -112,11 +112,13 @@ inline auto FastCompressCrusher::try_compress_crush(std::string_view json_str) -
     }
 
     if (stable_count_ >= warmup_threshold_) {
-      auto warm_result = fast_crusher_.warm_up(compressed);
+      fast_crusher_.reset();
+      auto warm_result = fast_crusher_.try_crush(compressed);
       if (!warm_result) {
         return std::unexpected(std::move(warm_result).error());
       }
       crusher_ready_ = true;
+      return warm_result;
     }
     else {
       return yase_json::try_crush(compressed);
