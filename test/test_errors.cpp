@@ -309,6 +309,49 @@ TEST_CASE("try_uncrush rejects malformed input and expansion bombs", "[error][cr
   }
 }
 
+TEST_CASE("decode_array rejects excessive delimiters before allocating", "[error][decompress]") {
+  auto make_compressed = [](std::string const& encoded) {
+    return std::string{"[[\""} + encoded + R"("],"0"])";
+  };
+
+  SECTION("array with too many children is rejected") {
+    auto const children = yase_json::detail::kMaxDecompressedNodes;
+    auto const encoded = std::string{"a|"} + std::string(children - 1, '|');
+    auto const result = yase_json::try_decompress(make_compressed(encoded));
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message == "Decompression node limit exceeded");
+  }
+
+  SECTION("object with too many delimiters is rejected") {
+    auto const encoded = std::string{"o|"} + std::string(yase_json::detail::kMaxDecompressedNodes, '|');
+    auto const result = yase_json::try_decompress(make_compressed(encoded));
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message == "Decompression node limit exceeded");
+  }
+
+  SECTION("nested self-referential array is rejected by committed node budget") {
+    auto const encoded = std::string{"a|0"} + std::string(499'999, '|');
+    auto const result = yase_json::try_decompress(make_compressed(encoded));
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message == "Decompression node limit exceeded");
+  }
+
+  SECTION("nested self-referential object is rejected by committed node budget") {
+    auto const encoded = std::string{"o|0"} + std::string(499'999, '|');
+    auto const result = yase_json::try_decompress(make_compressed(encoded));
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message == "Decompression node limit exceeded");
+  }
+
+  SECTION("array at the exact node limit succeeds") {
+    auto const children = yase_json::detail::kMaxDecompressedNodes - 1;
+    auto const encoded = std::string{"a|"} + std::string(children - 1, '|');
+    auto const result = yase_json::try_decompress(make_compressed(encoded));
+    REQUIRE(result);
+    REQUIRE(result->size() == 5 * children + 1);
+  }
+}
+
 TEST_CASE("Decompression limits cumulative string bytes for shared DAG strings", "[error][decompress]") {
   SECTION("large string shared many times is rejected by byte limit") {
     auto const big = std::string(256 * 1024, 'X');

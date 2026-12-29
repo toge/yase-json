@@ -18,6 +18,7 @@ namespace yase_json::ct {
 namespace detail {
 
 using yase_json::detail::append_utf8;
+using yase_json::detail::count_delimiters;
 using yase_json::detail::from_base62;
 using yase_json::detail::encode_string;
 using yase_json::detail::int_str_to_s;
@@ -835,7 +836,7 @@ constexpr auto decode_compressed_number(std::string_view const encoded) -> std::
 
 constexpr auto decode_node(JsonDocument const& source, JsonDocument& out, std::string_view const key,
                            size_t const values_index, size_t const depth, size_t& node_count,
-                           size_t& byte_count) -> size_t;
+                           size_t& byte_count, bool count_node = true) -> size_t;
 
 constexpr auto add_decoded_bytes(size_t& byte_count, size_t const amount) -> void {
   if (amount > kMaxDecompressedBytes - byte_count) {
@@ -853,10 +854,16 @@ constexpr auto decode_array(JsonDocument const& source, JsonDocument& out, std::
     return append_node(out, std::move(node));
   }
 
+  auto const child_count = count_delimiters(encoded);
+  auto const max_nodes = kMaxDecompressedNodes - node_count;
+  if (child_count > max_nodes) {
+    consteval_compress_fail("yase-json: ct::decompress: node limit exceeded");
+  }
+  node_count += child_count;
   auto const parts = split_preserving_empty(encoded);
   node.children.reserve(parts.size() - 1);
   for (size_t i = 1; i < parts.size(); ++i) {
-    node.children.push_back(decode_node(source, out, parts[i], values_index, depth, node_count, byte_count));
+    node.children.push_back(decode_node(source, out, parts[i], values_index, depth, node_count, byte_count, false));
   }
   return append_node(out, std::move(node));
 }
@@ -870,12 +877,18 @@ constexpr auto decode_object(JsonDocument const& source, JsonDocument& out, std:
     return append_node(out, std::move(node));
   }
 
+  auto const child_count = count_delimiters(encoded);
+  auto const max_nodes = kMaxDecompressedNodes - node_count;
+  if (child_count > max_nodes) {
+    consteval_compress_fail("yase-json: ct::decompress: node limit exceeded");
+  }
+  node_count += child_count;
   auto const parts = split_preserving_empty(encoded);
   if (parts.size() < 2) {
     consteval_compress_fail("yase-json: ct::decompress: malformed object encoding");
   }
 
-  auto const keys_index = decode_node(source, out, parts[1], values_index, depth, node_count, byte_count);
+  auto const keys_index = decode_node(source, out, parts[1], values_index, depth, node_count, byte_count, false);
   auto keys = std::vector<std::string>{};
   auto const& decoded_keys = out.nodes[keys_index];
   if (decoded_keys.kind == JsonValue::Kind::Array) {
@@ -901,7 +914,7 @@ constexpr auto decode_object(JsonDocument const& source, JsonDocument& out, std:
   children.reserve(keys.size());
   for (size_t i = 0; i < keys.size(); ++i) {
     children.push_back(
-      decode_node(source, out, parts[i + 2], values_index, depth, node_count, byte_count));
+      decode_node(source, out, parts[i + 2], values_index, depth, node_count, byte_count, false));
   }
 
   auto node = JsonValue{};
@@ -924,11 +937,11 @@ constexpr auto decode_object(JsonDocument const& source, JsonDocument& out, std:
 
 constexpr auto decode_node(JsonDocument const& source, JsonDocument& out, std::string_view const key,
                            size_t const values_index, size_t const depth, size_t& node_count,
-                           size_t& byte_count) -> size_t {
+                           size_t& byte_count, bool const count_node) -> size_t {
   if (depth > kMaxDepth) {
     consteval_compress_fail("yase-json: ct::decompress: depth limit exceeded");
   }
-  if (++node_count > kMaxDecompressedNodes) {
+  if (count_node && ++node_count > kMaxDecompressedNodes) {
     consteval_compress_fail("yase-json: ct::decompress: node limit exceeded");
   }
   if (key.empty() || key == "_") {

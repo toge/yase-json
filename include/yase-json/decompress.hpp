@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -26,7 +27,7 @@ auto make_node(T&& v) -> json_generic {
 }
 
 inline auto decode(std::string_view key, glz::generic::array_t const& values, size_t const depth,
-                   size_t& node_count, size_t& byte_count) -> result<json_generic>;
+                   size_t& node_count, size_t& byte_count, bool count_node = true) -> result<json_generic>;
 
 inline auto decode_array(std::string_view encoded, glz::generic::array_t const& values, size_t const depth,
                          size_t& node_count, size_t& byte_count) -> result<json_generic> {
@@ -34,11 +35,17 @@ inline auto decode_array(std::string_view encoded, glz::generic::array_t const& 
     return make_node(json_generic::array_t{});
   }
 
+  auto const child_count = count_delimiters(encoded);
+  auto const max_nodes = kMaxDecompressedNodes - node_count;
+  if (child_count > max_nodes) {
+    return err("Decompression node limit exceeded");
+  }
+  node_count += child_count;
   auto const parts = split_preserving_empty(encoded);
   auto array = json_generic::array_t{};
-  array.reserve(parts.size() - 1);
+  array.reserve(std::min(parts.size() - 1, kMaxDecompressedNodes));
   for (auto const index : std::views::iota(size_t{1}, parts.size())) {
-    auto node = decode(parts[index], values, depth, node_count, byte_count);
+    auto node = decode(parts[index], values, depth, node_count, byte_count, false);
     if (!node) {
       return node;
     }
@@ -130,12 +137,18 @@ inline auto decode_object(std::string_view encoded, glz::generic::array_t const&
     return make_node(json_generic::object_t{});
   }
 
+  auto const child_count = count_delimiters(encoded);
+  auto const max_nodes = kMaxDecompressedNodes - node_count;
+  if (child_count > max_nodes) {
+    return err("Decompression node limit exceeded");
+  }
+  node_count += child_count;
   auto const parts = split_preserving_empty(encoded);
   if (parts.size() < 2) {
     return err("Object encoding is malformed");
   }
 
-  auto decoded_keys = decode(parts[1], values, depth, node_count, byte_count);
+  auto decoded_keys = decode(parts[1], values, depth, node_count, byte_count, false);
   if (!decoded_keys) {
     return decoded_keys;
   }
@@ -161,7 +174,7 @@ inline auto decode_object(std::string_view encoded, glz::generic::array_t const&
 
   auto object = json_generic::object_t{};
   for (auto const index : std::views::iota(size_t{0}, keys.size())) {
-    auto node = decode(parts[index + 2], values, depth, node_count, byte_count);
+    auto node = decode(parts[index + 2], values, depth, node_count, byte_count, false);
     if (!node) {
       return node;
     }
@@ -172,11 +185,11 @@ inline auto decode_object(std::string_view encoded, glz::generic::array_t const&
 }
 
 inline auto decode(std::string_view key, glz::generic::array_t const& values, size_t const depth,
-                   size_t& node_count, size_t& byte_count) -> result<json_generic> {
+                   size_t& node_count, size_t& byte_count, bool const count_node) -> result<json_generic> {
   if (depth > kMaxDepth) {
     return err("Decompression depth limit exceeded");
   }
-  if (++node_count > kMaxDecompressedNodes) {
+  if (count_node && ++node_count > kMaxDecompressedNodes) {
     return err("Decompression node limit exceeded");
   }
   if (key.empty() || key == "_") {
