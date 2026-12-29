@@ -145,6 +145,119 @@ TEST_CASE("Decompressor rejects malformed inputs", "[error][decompress]") {
 
 }
 
+TEST_CASE("base62_to_decimal enforces length limit and fast path", "[base62]") {
+  SECTION("too many significant digits are rejected") {
+    auto const too_long = std::string(513, 'z');
+    auto const result = yase_json::detail::base62_to_decimal(too_long);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message.find("too long") != std::string::npos);
+  }
+
+  SECTION("leading zeroes are ignored for the length limit") {
+    auto const padded = std::string(1000, '0') + "z";
+    auto const result = yase_json::detail::base62_to_decimal(padded);
+    REQUIRE(result);
+    REQUIRE(*result == "61");
+  }
+
+  SECTION("short values match the uint64 conversion") {
+    auto const ten_digits = std::string("zzzzzzzzzz");
+    auto const decoded = yase_json::detail::base62_to_decimal(ten_digits);
+    auto const raw = yase_json::detail::from_base62(ten_digits);
+    REQUIRE(decoded);
+    REQUIRE(raw);
+    REQUIRE(*decoded == std::to_string(*raw));
+  }
+
+  SECTION("11 digit boundaries use fast path or fall back to arbitrary precision") {
+    auto const max_encoded = yase_json::detail::to_base62(std::numeric_limits<uint64_t>::max());
+    REQUIRE(max_encoded.size() == 11);
+    auto const max_decoded = yase_json::detail::base62_to_decimal(max_encoded);
+    REQUIRE(max_decoded);
+    REQUIRE(*max_decoded == std::to_string(std::numeric_limits<uint64_t>::max()));
+
+    auto const overflow_decimal = std::string{"18446744073709551616"};
+    auto const overflow_encoded = yase_json::detail::decimal_to_base62(overflow_decimal);
+    REQUIRE(overflow_encoded.size() == 11);
+    auto const overflow_decoded = yase_json::detail::base62_to_decimal(overflow_encoded);
+    REQUIRE(overflow_decoded);
+    REQUIRE(*overflow_decoded == overflow_decimal);
+  }
+
+  SECTION("length limit applies exactly at 512 digits and rejects leading zeros in from_base62") {
+    auto const at_limit = std::string(512, '1');
+    auto const accepted = yase_json::detail::base62_to_decimal(at_limit);
+    REQUIRE(accepted);
+
+    auto const over_limit = std::string(513, '1');
+    auto const rejected = yase_json::detail::base62_to_decimal(over_limit);
+    REQUIRE_FALSE(rejected);
+    REQUIRE(rejected.error().message.find("too long") != std::string::npos);
+
+    auto const leading_zero = yase_json::detail::from_base62("01");
+    REQUIRE_FALSE(leading_zero);
+    REQUIRE(leading_zero.error().message.find("leading zero") != std::string::npos);
+  }
+}
+
+TEST_CASE("parse_number rejects non-finite results", "[decompress]") {
+  REQUIRE_FALSE(yase_json::detail::parse_number("1e400"));
+  REQUIRE_FALSE(yase_json::detail::parse_number("-1e400"));
+  REQUIRE_FALSE(yase_json::detail::parse_number("1e309"));
+  REQUIRE_FALSE(yase_json::detail::validate_finite_number(
+    std::numeric_limits<double>::infinity(), "inf"));
+  REQUIRE_FALSE(yase_json::detail::validate_finite_number(
+    std::numeric_limits<double>::quiet_NaN(), "nan"));
+  REQUIRE(yase_json::detail::validate_finite_number(1.5, "1.5"));
+}
+
+TEST_CASE("decode_number counts decoded bytes", "[error][decompress]") {
+  auto root = glz::generic{};
+  REQUIRE(glz::read_json(root, R"([["n|1"],"0"])") == 0);
+  auto const& array = root.get<glz::generic::array_t>();
+  auto const& values = array[0].get<glz::generic::array_t>();
+  auto node_count = size_t{0};
+  auto byte_count = yase_json::detail::kMaxDecompressedBytes - 1;
+
+  auto const result = yase_json::detail::decode(
+    array[1].get<std::string>(), values, 0, node_count, byte_count);
+  REQUIRE_FALSE(result);
+  REQUIRE(result.error().message.find("byte limit") != std::string::npos);
+
+  auto const huge = std::string{"[[\"n|"} + std::string(9000, 'z') + "\"],\"0\"]";
+  auto const huge_result = yase_json::try_decompress(huge);
+  REQUIRE_FALSE(huge_result);
+  REQUIRE(huge_result.error().message.find("byte limit") != std::string::npos);
+}
+
+TEST_CASE("decode counts bytes for array and object values", "[error][decompress]") {
+  auto decode_with_byte_count = [](char const* compressed, size_t byte_count) {
+    auto root = glz::generic{};
+    REQUIRE(glz::read_json(root, compressed) == 0);
+    auto const& array = root.get<glz::generic::array_t>();
+    auto const& values = array[0].get<glz::generic::array_t>();
+    auto node_count = size_t{0};
+    return yase_json::detail::decode(
+      array[1].get<std::string>(), values, 0, node_count, byte_count);
+  };
+
+  auto const array_compressed = R"([["a|1","b|T"],"0"])";
+  auto const array_ok = decode_with_byte_count(array_compressed, 0);
+  REQUIRE(array_ok);
+  auto const array_limit = decode_with_byte_count(
+    array_compressed, yase_json::detail::kMaxDecompressedBytes - 1);
+  REQUIRE_FALSE(array_limit);
+  REQUIRE(array_limit.error().message.find("byte limit") != std::string::npos);
+
+  auto const object_compressed = R"([["k","a|0","n|1","o|1|2"],"3"])";
+  auto const object_ok = decode_with_byte_count(object_compressed, 0);
+  REQUIRE(object_ok);
+  auto const object_limit = decode_with_byte_count(
+    object_compressed, yase_json::detail::kMaxDecompressedBytes - 1);
+  REQUIRE_FALSE(object_limit);
+  REQUIRE(object_limit.error().message.find("byte limit") != std::string::npos);
+}
+
 TEST_CASE("decode_special_number strict matching and JSON compatibility", "[error][decompress]") {
   SECTION("trailing garbage after special number prefix is rejected") {
     for (auto const* encoded : {

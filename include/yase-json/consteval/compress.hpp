@@ -22,11 +22,14 @@ using yase_json::detail::count_delimiters;
 using yase_json::detail::from_base62;
 using yase_json::detail::encode_string;
 using yase_json::detail::int_str_to_s;
+using yase_json::detail::kMaxBase62DecimalDigits;
+using yase_json::detail::kMaxBase62Digits;
 using yase_json::detail::kMaxDecompressedBytes;
 using yase_json::detail::kMaxDecompressedNodes;
 using yase_json::detail::ConstevalOutputBuffer;
 using yase_json::detail::kMaxDepth;
 using yase_json::detail::make_schema_signature;
+using yase_json::detail::number_decode_cost;
 using yase_json::detail::reverse_string;
 using yase_json::detail::s_to_int_str;
 using yase_json::detail::split_preserving_empty;
@@ -639,6 +642,32 @@ struct CompressionMemory {
   }
 };
 
+constexpr auto decimal_significant_digits(std::string_view digits) noexcept -> size_t {
+  while (!digits.empty() && digits.front() == '0') {
+    digits.remove_prefix(1);
+  }
+  return digits.size();
+}
+
+constexpr auto base62_digits_length(std::string_view encoded) noexcept -> size_t {
+  if (!encoded.empty() && encoded.front() == ':') {
+    encoded.remove_prefix(1);
+  }
+  return encoded.size();
+}
+
+constexpr auto check_decimal_component_length(std::string_view digits) -> void {
+  if (decimal_significant_digits(digits) > kMaxBase62DecimalDigits) {
+    consteval_compress_fail("yase-json: ct::compress: number encoding too long");
+  }
+}
+
+constexpr auto check_encoded_component_length(std::string_view encoded) -> void {
+  if (base62_digits_length(encoded) > kMaxBase62Digits) {
+    consteval_compress_fail("yase-json: ct::compress: number encoding too long");
+  }
+}
+
 constexpr auto encode_number_lexeme(std::string_view const lexeme) -> std::string {
   if (!validate_double_range(lexeme)) {
     consteval_compress_fail("yase-json: ct::compress: number out of range");
@@ -664,10 +693,16 @@ constexpr auto encode_number_lexeme(std::string_view const lexeme) -> std::strin
     frac = "0";
   }
 
+  check_decimal_component_length(integer);
   auto encoded = int_str_to_s(integer);
+  check_encoded_component_length(encoded);
   if (!frac.empty() || !exp.empty()) {
+    auto reversed_frac = reverse_string(frac);
+    check_decimal_component_length(reversed_frac);
+    auto frac_encoded = int_str_to_s(reversed_frac);
+    check_encoded_component_length(frac_encoded);
     encoded.push_back('.');
-    encoded += int_str_to_s(reverse_string(frac));
+    encoded += frac_encoded;
   }
   if (!exp.empty()) {
     auto exponent = exp;
@@ -678,7 +713,10 @@ constexpr auto encode_number_lexeme(std::string_view const lexeme) -> std::strin
     } else if (exponent.front() == '+') {
       exponent.remove_prefix(1);
     }
-    encoded += int_str_to_s(exponent);
+    check_decimal_component_length(exponent);
+    auto exponent_encoded = int_str_to_s(exponent);
+    check_encoded_component_length(exponent_encoded);
+    encoded += exponent_encoded;
   }
 
   auto result = std::string{"n|"};
@@ -925,6 +963,7 @@ constexpr auto decode_schema(JsonDocument const& source, std::string_view const 
                              size_t& byte_count) -> std::vector<std::string> {
   auto const encoded = lookup_schema_encoded(source, key, values_index);
   if (encoded.size() > 1 && encoded[1] == '|' && encoded[0] == 'a') {
+    add_decoded_bytes(byte_count, encoded.size());
     if (encoded == "a|") {
       return {};
     }
@@ -1040,6 +1079,7 @@ constexpr auto decode_node(JsonDocument const& source, JsonDocument& out, std::s
   if (encoded.size() > 1 && encoded[1] == '|') {
     switch (encoded[0]) {
       case 'a':
+        add_decoded_bytes(byte_count, encoded.size());
         return decode_array(source, out, encoded, values_index, depth, node_count, byte_count);
       case 'b': {
         if (encoded != "b|T" && encoded != "b|F") {
@@ -1051,6 +1091,7 @@ constexpr auto decode_node(JsonDocument const& source, JsonDocument& out, std::s
         return append_node(out, std::move(node));
       }
       case 'n': {
+        add_decoded_bytes(byte_count, number_decode_cost(std::string_view{encoded}.substr(2)));
         auto node = JsonValue{};
         node.kind = JsonValue::Kind::Number;
         node.text = decode_compressed_number(std::string_view{encoded}.substr(2));
@@ -1059,6 +1100,7 @@ constexpr auto decode_node(JsonDocument const& source, JsonDocument& out, std::s
       case 'N':
         consteval_compress_fail("yase-json: ct::decompress: special number is not supported");
       case 'o':
+        add_decoded_bytes(byte_count, encoded.size());
         return decode_object(source, out, encoded, values_index, depth, node_count, byte_count);
       case 's': {
         add_decoded_bytes(byte_count, encoded.size() - 2);
