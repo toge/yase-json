@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(yase-json VERSION 0.1.0 LANGUAGES CXX)
+project(yase-json VERSION 0.0.1 LANGUAGES CXX)
 
 option(YASE_JSON_BUILD_TESTS "Enable tests" ${PROJECT_IS_TOP_LEVEL})
 option(YASE_JSON_BUILD_EXAMPLES "Enable examples" ${PROJECT_IS_TOP_LEVEL})
