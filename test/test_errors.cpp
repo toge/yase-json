@@ -703,3 +703,74 @@ TEST_CASE("Decompression limits cumulative string bytes for shared DAG strings",
     REQUIRE(result.error().message.find("byte limit") != std::string::npos);
   }
 }
+
+TEST_CASE("Decompression schema cache enforces node and byte limits on cache hits", "[error][decompress][regression]") {
+  auto make_compressed = [](std::vector<std::string> const& values, std::string_view root_key) {
+    auto out = std::string{"[["};
+    for (size_t i = 0; i < values.size(); ++i) {
+      if (i > 0) {
+        out.push_back(',');
+      }
+      out.push_back('"');
+      out += values[i];
+      out.push_back('"');
+    }
+    out += "],\"";
+    out += root_key;
+    out += "\"]";
+    return out;
+  };
+
+  SECTION("reused schema hits node limit across cached objects") {
+    // 100 キーのスキーマを持つオブジェクトを 6,000 回参照する:
+    // スキーマキャッシュヒット時の extra_nodes (100) 加算が無ければ
+    // 6,000 + 6,000 * 101 = 612,000 <= kMaxDecompressedNodes で通過してしまうが、
+    // 加算により 1,212,000 > kMaxDecompressedNodes となり確実に拒否される。
+    auto values = std::vector<std::string>{};
+    auto schema_enc = std::string{"a"};
+    for (int i = 0; i < 100; ++i) {
+      values.push_back("k" + std::to_string(i));
+      schema_enc.push_back('|');
+      schema_enc += yase_json::detail::to_base62(static_cast<size_t>(i));
+    }
+    auto const schema_idx = values.size();
+    values.push_back(schema_enc);
+
+    auto const obj_idx = values.size();
+    values.push_back("o|" + yase_json::detail::to_base62(schema_idx) + std::string(100, '|'));
+
+    auto const obj_key = yase_json::detail::to_base62(obj_idx);
+    auto arr_enc = std::string{"a"};
+    arr_enc.reserve(1 + 6000 * (obj_key.size() + 1));
+    for (int i = 0; i < 6000; ++i) {
+      arr_enc.push_back('|');
+      arr_enc += obj_key;
+    }
+    auto const root_idx = values.size();
+    values.push_back(arr_enc);
+
+    auto const compressed = make_compressed(values, yase_json::detail::to_base62(root_idx));
+    auto const result = yase_json::try_decompress(compressed);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message == "Decompression node limit exceeded");
+  }
+
+  SECTION("reused schema hits byte limit across cached objects") {
+    // 128 KiB のキーを持つ 1 キー・スキーマのオブジェクトを 600 回参照する:
+    // 子値は null（0 バイト）のため、キャッシュヒット時の extra_bytes 加算が無ければ
+    // 上限 (64 MiB) を超えないが、加算により ~75 MiB となり確実に拒否される。
+    auto const big_key = std::string(128 * 1024, 'K');
+    auto arr_enc = std::string{"a"};
+    arr_enc.reserve(1 + 600 * 2);
+    for (int i = 0; i < 600; ++i) {
+      arr_enc += "|2";
+    }
+    auto const compressed = make_compressed(
+      {"s|" + big_key, "a|0", "o|1|", arr_enc},
+      "3"
+    );
+    auto const result = yase_json::try_decompress(compressed);
+    REQUIRE_FALSE(result);
+    REQUIRE(result.error().message == "Decompression byte limit exceeded");
+  }
+}

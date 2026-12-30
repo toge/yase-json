@@ -343,3 +343,149 @@ TEST_CASE("Strings with special prefix survive round-trip (Bug A regression)", "
     REQUIRE(os == ds);
   }
 }
+
+TEST_CASE("Streaming try_decompress key order, duplicates, and hash-path regression", "[decompress][regression]") {
+  auto make_compressed = [](std::vector<std::string> const& values, std::string_view root_key) {
+    auto out = std::string{"[["};
+    for (size_t i = 0; i < values.size(); ++i) {
+      if (i > 0) {
+        out.push_back(',');
+      }
+      out.push_back('"');
+      out += values[i];
+      out.push_back('"');
+    }
+    out += "],\"";
+    out += root_key;
+    out += "\"]";
+    return out;
+  };
+
+  SECTION("unsorted schema preserves schema key order") {
+    auto const compressed = make_compressed(
+      {"z", "a", "m", "a|0|1|2", "n|1", "n|2", "n|3", "o|3|4|5|6"},
+      "7"
+    );
+    auto const decompressed = yase_json::try_decompress(compressed);
+    REQUIRE(decompressed);
+    REQUIRE(*decompressed == R"({"z":1,"a":2,"m":3})");
+  }
+
+  SECTION("duplicate keys keep first value and validate subsequent values") {
+    auto const compressed = make_compressed(
+      {"k", "x", "a|0|1|0", "n|1", "n|2", "n|3", "o|2|3|4|5"},
+      "6"
+    );
+    auto const decompressed = yase_json::try_decompress(compressed);
+    REQUIRE(decompressed);
+    REQUIRE(*decompressed == R"({"k":1,"x":2})");
+
+    // 2件目以降の重複キーの値も検証され、不正値（Infinity）はエラーになる
+    auto const invalid_dup = make_compressed(
+      {"k", "a|0|0", "n|1", "N|+", "o|1|2|3"},
+      "4"
+    );
+    auto const invalid_result = yase_json::try_decompress(invalid_dup);
+    REQUIRE_FALSE(invalid_result);
+
+    // 同一スキーマを再利用する複数オブジェクトでも先勝ち出力が維持される
+    auto const array_dup = make_compressed(
+      {"k", "x", "a|0|1|0", "n|1", "n|2", "n|3", "o|2|3|4|5", "o|2|5|4|3", "a|6|7"},
+      "8"
+    );
+    auto const array_result = yase_json::try_decompress(array_dup);
+    REQUIRE(array_result);
+    REQUIRE(*array_result == R"([{"k":1,"x":2},{"k":3,"x":2}])");
+  }
+
+  SECTION("schema with 17+ keys exercises hash-based duplicate detection") {
+    // 18 個の未ソートユニークキー（key_count > 16 のハッシュ経路）
+    {
+      auto values = std::vector<std::string>{};
+      auto schema_enc = std::string{"a"};
+      auto expected = std::string{"{"};
+      for (int i = 0; i < 18; ++i) {
+        auto const key = "k" + std::to_string(17 - i);
+        values.push_back(key);
+        schema_enc.push_back('|');
+        schema_enc += yase_json::detail::to_base62(static_cast<size_t>(i));
+        if (i > 0) {
+          expected.push_back(',');
+        }
+        expected += "\"" + key + "\":" + std::to_string(i);
+      }
+      expected.push_back('}');
+      auto const schema_idx = values.size();
+      values.push_back(schema_enc);
+
+      auto obj_enc = std::string{"o|"} + yase_json::detail::to_base62(schema_idx);
+      for (int i = 0; i < 18; ++i) {
+        auto const val_idx = values.size();
+        values.push_back("n|" + yase_json::detail::to_base62(static_cast<size_t>(i)));
+        obj_enc.push_back('|');
+        obj_enc += yase_json::detail::to_base62(val_idx);
+      }
+      auto const root_idx = values.size();
+      values.push_back(obj_enc);
+
+      auto const compressed = make_compressed(values, yase_json::detail::to_base62(root_idx));
+      auto const decompressed = yase_json::try_decompress(compressed);
+      REQUIRE(decompressed);
+      REQUIRE(*decompressed == expected);
+    }
+
+    // 18 キーで重複あり（index 0 と 17、index 5 と 12 が重複）
+    {
+      auto values = std::vector<std::string>{};
+      for (int i = 0; i < 16; ++i) {
+        values.push_back("u" + std::to_string(15 - i));
+      }
+      auto const key_indices = std::vector<size_t>{
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 5, 12, 13, 14, 15, 0
+      };
+      auto schema_enc = std::string{"a"};
+      for (auto const idx : key_indices) {
+        schema_enc.push_back('|');
+        schema_enc += yase_json::detail::to_base62(idx);
+      }
+      auto const schema_idx = values.size();
+      values.push_back(schema_enc);
+
+      auto obj_enc = std::string{"o|"} + yase_json::detail::to_base62(schema_idx);
+      for (int i = 0; i < 18; ++i) {
+        auto const val_idx = values.size();
+        values.push_back("n|" + yase_json::detail::to_base62(static_cast<size_t>(i + 1)));
+        obj_enc.push_back('|');
+        obj_enc += yase_json::detail::to_base62(val_idx);
+      }
+      auto const root_idx = values.size();
+      values.push_back(obj_enc);
+
+      auto expected = std::string{"{"};
+      auto first = true;
+      for (size_t pos = 0; pos < key_indices.size(); ++pos) {
+        if (pos == 12 || pos == 17) {
+          continue;
+        }
+        if (!first) {
+          expected.push_back(',');
+        }
+        first = false;
+        expected += "\"" + values[key_indices[pos]] + "\":" + std::to_string(pos + 1);
+      }
+      expected.push_back('}');
+
+      auto const compressed = make_compressed(values, yase_json::detail::to_base62(root_idx));
+      auto const decompressed = yase_json::try_decompress(compressed);
+      REQUIRE(decompressed);
+      REQUIRE(*decompressed == expected);
+
+      // ハッシュ経路でも重複キー側の不正値はエラーになる
+      auto invalid_values = values;
+      invalid_values[schema_idx + 18] = "N|+";
+      auto const invalid_compressed = make_compressed(invalid_values, yase_json::detail::to_base62(root_idx));
+      auto const invalid_result = yase_json::try_decompress(invalid_compressed);
+      REQUIRE_FALSE(invalid_result);
+    }
+  }
+}
