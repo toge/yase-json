@@ -18,29 +18,211 @@ namespace yase_json::ct {
 namespace detail {
 
 using yase_json::detail::append_utf8;
+using yase_json::detail::ConstevalOutputBuffer;
 using yase_json::detail::count_delimiters;
-using yase_json::detail::from_base62;
 using yase_json::detail::encode_string;
+using yase_json::detail::from_base62;
 using yase_json::detail::int_str_to_s;
 using yase_json::detail::kMaxBase62DecimalDigits;
 using yase_json::detail::kMaxBase62Digits;
+using yase_json::detail::kMaxConstevalOutputSize;
 using yase_json::detail::kMaxDecompressedBytes;
 using yase_json::detail::kMaxDecompressedNodes;
-using yase_json::detail::ConstevalOutputBuffer;
 using yase_json::detail::kMaxDepth;
 using yase_json::detail::make_schema_signature;
 using yase_json::detail::number_decode_cost;
 using yase_json::detail::reverse_string;
 using yase_json::detail::s_to_int_str;
-using yase_json::detail::split_preserving_empty;
 using yase_json::detail::string_from_view;
 using yase_json::detail::to_base62;
-using yase_json::detail::utf8_to_utf16;
+
+inline constexpr auto kLinearKeyLimit = size_t{16};
 
 [[noreturn]] inline void consteval_compress_fail(char const* message) noexcept {
   (void)message;
   std::abort();
 }
+
+/// @brief 文字列ビュー内の文字位置を線形探索する（NTTP 配列上の constexpr find 互換用）
+constexpr auto find_char(std::string_view const sv, char const ch, size_t const start = 0) noexcept -> size_t {
+  for (size_t i = start; i < sv.size(); ++i) {
+    if (sv[i] == ch) {
+      return i;
+    }
+  }
+  return std::string_view::npos;
+}
+
+/// @brief 文字列ビューの部分区間を安全に追記する（NTTP ポインタ上の constexpr append 互換用）
+constexpr auto append_span(std::string& output, std::string_view const sv, size_t const offset,
+                           size_t const len) -> void {
+  if (len == 0) {
+    return;
+  }
+  if consteval {
+    output.reserve(output.size() + len);
+    for (size_t i = 0; i < len; ++i) {
+      output.push_back(sv[offset + i]);
+    }
+  } else {
+    output.append(sv.data() + offset, len);
+  }
+}
+
+/// @brief 文字列の FNV-1a 64-bit ハッシュを計算する
+constexpr auto fnv1a_hash(std::string_view const key) noexcept -> uint64_t {
+  auto value = uint64_t{14695981039346656037ull};
+  for (auto const raw : key) {
+    value ^= static_cast<unsigned char>(raw);
+    value *= uint64_t{1099511628211ull};
+  }
+  return value;
+}
+
+/// @brief アロケーションなしで UTF-8 の妥当性を厳密検証する
+constexpr auto validate_utf8(std::string_view const input) noexcept -> bool {
+  auto const size = input.size();
+  auto i = size_t{0};
+  while (i < size) {
+    auto const lead = static_cast<unsigned char>(input[i]);
+    if (lead <= 0x7F) {
+      ++i;
+      continue;
+    }
+    if ((lead & 0xE0) == 0xC0) {
+      if (lead < 0xC2 || i + 1 >= size) {
+        return false;
+      }
+      auto const b1 = static_cast<unsigned char>(input[i + 1]);
+      if ((b1 & 0xC0) != 0x80) {
+        return false;
+      }
+      i += 2;
+      continue;
+    }
+    if ((lead & 0xF0) == 0xE0) {
+      if (i + 2 >= size) {
+        return false;
+      }
+      auto const b1 = static_cast<unsigned char>(input[i + 1]);
+      auto const b2 = static_cast<unsigned char>(input[i + 2]);
+      if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80) {
+        return false;
+      }
+      if (lead == 0xE0 && b1 < 0xA0) {
+        return false;
+      }
+      if (lead == 0xED && b1 >= 0xA0) {
+        return false;
+      }
+      i += 3;
+      continue;
+    }
+    if ((lead & 0xF8) == 0xF0) {
+      if (lead > 0xF4 || i + 3 >= size) {
+        return false;
+      }
+      auto const b1 = static_cast<unsigned char>(input[i + 1]);
+      auto const b2 = static_cast<unsigned char>(input[i + 2]);
+      auto const b3 = static_cast<unsigned char>(input[i + 3]);
+      if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80) {
+        return false;
+      }
+      if (lead == 0xF0 && b1 < 0x90) {
+        return false;
+      }
+      if (lead == 0xF4 && b1 >= 0x90) {
+        return false;
+      }
+      i += 4;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+/// @brief 多数のオブジェクトキーを O(1) で重複判定するための遅延ハッシュ索引
+struct ObjectKeyIndex {
+  std::vector<size_t> slots{};
+  std::vector<uint64_t> hashes{};
+
+  constexpr auto build(std::vector<std::string> const& keys) -> void {
+    auto capacity = size_t{64};
+    while (capacity < keys.size() * 2) {
+      capacity *= 2;
+    }
+    slots.assign(capacity, 0);
+    hashes.resize(keys.size());
+    auto const mask = capacity - 1;
+    for (size_t i = 0; i < keys.size(); ++i) {
+      auto const h = fnv1a_hash(keys[i]);
+      hashes[i] = h;
+      auto idx = static_cast<size_t>(h) & mask;
+      while (slots[idx] != 0) {
+        idx = (idx + 1) & mask;
+      }
+      slots[idx] = i + 1;
+    }
+  }
+
+  constexpr auto rehash(size_t const new_capacity) -> void {
+    slots.assign(new_capacity, 0);
+    auto const mask = new_capacity - 1;
+    for (size_t i = 0; i < hashes.size(); ++i) {
+      auto idx = static_cast<size_t>(hashes[i]) & mask;
+      while (slots[idx] != 0) {
+        idx = (idx + 1) & mask;
+      }
+      slots[idx] = i + 1;
+    }
+  }
+
+  /// @brief 既存キーのインデックスを返す（未登録なら keys.size()）
+  constexpr auto find_or_prepare(std::vector<std::string> const& keys, std::string_view const key,
+                                 uint64_t& out_hash) -> size_t {
+    if (slots.empty()) {
+      if (keys.size() < kLinearKeyLimit) {
+        for (size_t i = 0; i < keys.size(); ++i) {
+          if (keys[i] == key) {
+            return i;
+          }
+        }
+        return keys.size();
+      }
+      build(keys);
+    }
+    out_hash = fnv1a_hash(key);
+    auto const mask = slots.size() - 1;
+    auto idx = static_cast<size_t>(out_hash) & mask;
+    while (slots[idx] != 0) {
+      auto const existing = slots[idx] - 1;
+      if (hashes[existing] == out_hash && keys[existing] == key) {
+        return existing;
+      }
+      idx = (idx + 1) & mask;
+    }
+    return keys.size();
+  }
+
+  /// @brief 末尾に追加された新キーをハッシュ索引へ登録する
+  constexpr auto record_inserted(size_t const new_index, uint64_t const h) -> void {
+    if (slots.empty()) {
+      return;
+    }
+    hashes.push_back(h);
+    if ((hashes.size() + 1) * 2 > slots.size()) {
+      rehash(slots.size() * 2);
+      return;
+    }
+    auto const mask = slots.size() - 1;
+    auto idx = static_cast<size_t>(h) & mask;
+    while (slots[idx] != 0) {
+      idx = (idx + 1) & mask;
+    }
+    slots[idx] = new_index + 1;
+  }
+};
 
 struct JsonValue {
   enum class Kind {
@@ -73,10 +255,12 @@ constexpr auto append_node(JsonDocument& doc, JsonValue&& value) -> size_t {
   return doc.nodes.size() - 1;
 }
 
-constexpr auto compare_significand(std::string_view const digits, std::string_view const threshold) -> int {
-  auto const length = digits.size() > threshold.size() ? digits.size() : threshold.size();
+constexpr auto compare_significand_parts(std::string_view const first, std::string_view const second,
+                                         std::string_view const threshold) noexcept -> int {
+  auto const total = first.size() + second.size();
+  auto const length = total > threshold.size() ? total : threshold.size();
   for (size_t i = 0; i < length; ++i) {
-    auto const digit = i < digits.size() ? digits[i] : '0';
+    auto const digit = i < first.size() ? first[i] : (i < total ? second[i - first.size()] : '0');
     auto const expected = i < threshold.size() ? threshold[i] : '0';
     if (digit < expected) {
       return -1;
@@ -88,7 +272,7 @@ constexpr auto compare_significand(std::string_view const digits, std::string_vi
   return 0;
 }
 
-constexpr auto validate_double_range(std::string_view const number) -> bool {
+constexpr auto validate_double_range(std::string_view const number) noexcept -> bool {
   auto remaining = number;
   if (!remaining.empty() && remaining.front() == '-') {
     remaining.remove_prefix(1);
@@ -126,7 +310,7 @@ constexpr auto validate_double_range(std::string_view const number) -> bool {
     }
   }
 
-  auto const dot = mantissa.find('.');
+  auto const dot = find_char(mantissa, '.');
   auto const integer = dot == std::string_view::npos ? mantissa : mantissa.substr(0, dot);
   auto const fraction = dot == std::string_view::npos ? std::string_view{} : mantissa.substr(dot + 1);
 
@@ -135,15 +319,13 @@ constexpr auto validate_double_range(std::string_view const number) -> bool {
     ++integer_pos;
   }
 
-  auto digits = std::string{};
+  auto first_part = std::string_view{};
+  auto second_part = std::string_view{};
   auto base_exponent = int64_t{0};
   if (integer_pos < integer.size()) {
     base_exponent = static_cast<int64_t>(integer.size() - 1 - integer_pos);
-    digits.reserve((integer.size() - integer_pos) + fraction.size());
-    digits.append(integer.data() + integer_pos, integer.size() - integer_pos);
-    if (!fraction.empty()) {
-      digits.append(fraction.data(), fraction.size());
-    }
+    first_part = integer.substr(integer_pos);
+    second_part = fraction;
   } else {
     auto fraction_pos = size_t{0};
     while (fraction_pos < fraction.size() && fraction[fraction_pos] == '0') {
@@ -153,8 +335,7 @@ constexpr auto validate_double_range(std::string_view const number) -> bool {
       return true;
     }
     base_exponent = -static_cast<int64_t>(fraction_pos + 1);
-    digits.reserve(fraction.size() - fraction_pos);
-    digits.append(fraction.data() + fraction_pos, fraction.size() - fraction_pos);
+    first_part = fraction.substr(fraction_pos);
   }
 
   auto const total_exponent = base_exponent + exponent;
@@ -162,7 +343,7 @@ constexpr auto validate_double_range(std::string_view const number) -> bool {
     return false;
   }
   if (total_exponent == 308) {
-    return compare_significand(digits, "17976931348623158079") <= 0;
+    return compare_significand_parts(first_part, second_part, "17976931348623158079") <= 0;
   }
   return true;
 }
@@ -172,7 +353,7 @@ struct JsonParser {
   size_t pos = 0;
   JsonDocument doc;
 
-  constexpr auto skip_whitespace() -> void {
+  constexpr auto skip_whitespace() noexcept -> void {
     while (pos < input.size()) {
       auto const c = input[pos];
       if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
@@ -210,12 +391,29 @@ struct JsonParser {
     }
     ++pos;
     auto output = std::string{};
+    auto chunk_start = pos;
     while (pos < input.size()) {
-      auto const c = static_cast<unsigned char>(input[pos++]);
+      auto const c = static_cast<unsigned char>(input[pos]);
+      if (c >= 0x20 && c != '"' && c != '\\') {
+        ++pos;
+        continue;
+      }
       if (c == '"') {
+        auto const chunk_len = pos - chunk_start;
+        ++pos;
+        if (output.empty()) {
+          return string_from_view(input.substr(chunk_start, chunk_len));
+        }
+        if (chunk_len > 0) {
+          append_span(output, input, chunk_start, chunk_len);
+        }
         return output;
       }
       if (c == '\\') {
+        if (pos > chunk_start) {
+          append_span(output, input, chunk_start, pos - chunk_start);
+        }
+        ++pos;
         if (pos >= input.size()) {
           consteval_compress_fail("yase-json: consteval: unterminated JSON escape");
         }
@@ -250,10 +448,9 @@ struct JsonParser {
           default:
             consteval_compress_fail("yase-json: consteval: invalid JSON escape");
         }
-      } else if (c < 0x20) {
-        consteval_compress_fail("yase-json: consteval: unescaped JSON control character");
+        chunk_start = pos;
       } else {
-        output.push_back(static_cast<char>(c));
+        consteval_compress_fail("yase-json: consteval: unescaped JSON control character");
       }
     }
     consteval_compress_fail("yase-json: consteval: unterminated JSON string");
@@ -301,14 +498,14 @@ struct JsonParser {
         ++pos;
       }
     }
-    auto lexeme = string_from_view(input.substr(start, pos - start));
-    if (!validate_double_range(lexeme)) {
+    auto const lexeme_view = input.substr(start, pos - start);
+    if (!validate_double_range(lexeme_view)) {
       consteval_compress_fail("yase-json: consteval: JSON number out of range");
     }
-    return lexeme;
+    return string_from_view(lexeme_view);
   }
 
-  constexpr auto match_literal(std::string_view const literal) -> bool {
+  constexpr auto match_literal(std::string_view const literal) noexcept -> bool {
     if (input.substr(pos, literal.size()) != literal) {
       return false;
     }
@@ -395,6 +592,7 @@ struct JsonParser {
       ++pos;
       auto keys = std::vector<std::string>{};
       auto children = std::vector<size_t>{};
+      auto key_index = ObjectKeyIndex{};
       skip_whitespace();
       if (pos < input.size() && input[pos] == '}') {
         ++pos;
@@ -408,17 +606,15 @@ struct JsonParser {
           }
           ++pos;
           auto const child = parse_value(depth + 1);
-          auto replaced = false;
-          for (size_t i = 0; i < keys.size(); ++i) {
-            if (keys[i] == key) {
-              children[i] = child;
-              replaced = true;
-              break;
-            }
-          }
-          if (!replaced) {
+          auto key_hash = uint64_t{0};
+          auto const existing = key_index.find_or_prepare(keys, key, key_hash);
+          if (existing < keys.size()) {
+            children[existing] = child;
+          } else {
+            auto const new_idx = keys.size();
             keys.push_back(std::move(key));
             children.push_back(child);
+            key_index.record_inserted(new_idx, key_hash);
           }
           skip_whitespace();
           if (pos >= input.size()) {
@@ -445,7 +641,7 @@ struct JsonParser {
 };
 
 inline constexpr auto parse_json(std::string_view const input) -> ParsedJson {
-  if (!utf8_to_utf16(input)) {
+  if (!validate_utf8(input)) {
     consteval_compress_fail("yase-json: consteval: invalid UTF-8 input");
   }
   auto parser = JsonParser{};
@@ -462,8 +658,15 @@ inline constexpr auto parse_json(std::string_view const input) -> ParsedJson {
 constexpr auto append_json_string(std::string& output, std::string_view const value) -> void {
   constexpr auto hex = std::string_view{"0123456789abcdef"};
   output.push_back('"');
-  for (auto const raw : value) {
-    auto const c = static_cast<unsigned char>(raw);
+  auto chunk_start = size_t{0};
+  for (size_t i = 0; i < value.size(); ++i) {
+    auto const c = static_cast<unsigned char>(value[i]);
+    if (c >= 0x20 && c != '"' && c != '\\') {
+      continue;
+    }
+    if (i > chunk_start) {
+      append_span(output, value, chunk_start, i - chunk_start);
+    }
     switch (c) {
       case '"': output += "\\\""; break;
       case '\\': output += "\\\\"; break;
@@ -473,61 +676,23 @@ constexpr auto append_json_string(std::string& output, std::string_view const va
       case '\r': output += "\\r"; break;
       case '\t': output += "\\t"; break;
       default:
-        if (c < 0x20) {
-          output += "\\u00";
-          output.push_back(hex[c >> 4]);
-          output.push_back(hex[c & 0x0F]);
-        } else {
-          output.push_back(static_cast<char>(c));
-        }
+        output += "\\u00";
+        output.push_back(hex[c >> 4]);
+        output.push_back(hex[c & 0x0F]);
         break;
     }
+    chunk_start = i + 1;
+  }
+  if (value.size() > chunk_start) {
+    append_span(output, value, chunk_start, value.size() - chunk_start);
   }
   output.push_back('"');
 }
 
-constexpr auto serialize_json(JsonDocument const& doc, size_t const index, std::string& output) -> void {
-  auto const& value = doc.nodes[index];
-  switch (value.kind) {
-    case JsonValue::Kind::Null:
-      output += "null";
-      break;
-    case JsonValue::Kind::Bool:
-      output += value.boolean ? "true" : "false";
-      break;
-    case JsonValue::Kind::Number:
-      output += value.text;
-      break;
-    case JsonValue::Kind::Array:
-      output.push_back('[');
-      for (size_t i = 0; i < value.children.size(); ++i) {
-        if (i != 0) {
-          output.push_back(',');
-        }
-        serialize_json(doc, value.children[i], output);
-      }
-      output.push_back(']');
-      break;
-    case JsonValue::Kind::String:
-      append_json_string(output, value.text);
-      break;
-    case JsonValue::Kind::Object:
-      output.push_back('{');
-      for (size_t i = 0; i < value.children.size(); ++i) {
-        if (i != 0) {
-          output.push_back(',');
-        }
-        append_json_string(output, value.keys[i]);
-        output.push_back(':');
-        serialize_json(doc, value.children[i], output);
-      }
-      output.push_back('}');
-      break;
-  }
-}
-
+/// @brief 文字列キーと値をハッシュ値付きで保持する定数評価用マップ
 struct ConstexprStringMap {
   struct Entry {
+    uint64_t hash = 0;
     std::string key{};
     std::string value{};
     bool occupied = false;
@@ -536,23 +701,14 @@ struct ConstexprStringMap {
   std::vector<Entry> table{};
   size_t count = 0;
 
-  static constexpr auto hash(std::string_view const key) noexcept -> uint64_t {
-    auto value = uint64_t{14695981039346656037ull};
-    for (auto const raw : key) {
-      value ^= static_cast<unsigned char>(raw);
-      value *= uint64_t{1099511628211ull};
-    }
-    return value;
-  }
-
-  constexpr auto find(std::string_view const key) const -> std::string const* {
+  constexpr auto find(std::string_view const key, uint64_t const h) const noexcept -> std::string const* {
     if (table.empty()) {
       return nullptr;
     }
     auto const mask = table.size() - 1;
-    auto index = static_cast<size_t>(hash(key)) & mask;
+    auto index = static_cast<size_t>(h) & mask;
     while (table[index].occupied) {
-      if (table[index].key == key) {
+      if (table[index].hash == h && table[index].key == key) {
         return &table[index].value;
       }
       index = (index + 1) & mask;
@@ -560,22 +716,23 @@ struct ConstexprStringMap {
     return nullptr;
   }
 
-  constexpr auto insert(std::string key, std::string value) -> void {
+  constexpr auto insert(std::string key, std::string value, uint64_t const h) -> void {
     if (table.empty()) {
       table.resize(16);
     } else if ((count + 1) * 2 > table.size()) {
       rehash(table.size() * 2);
     }
     auto const mask = table.size() - 1;
-    auto index = static_cast<size_t>(hash(key)) & mask;
+    auto index = static_cast<size_t>(h) & mask;
     while (table[index].occupied) {
-      if (table[index].key == key) {
+      if (table[index].hash == h && table[index].key == key) {
         table[index].value = std::move(value);
         return;
       }
       index = (index + 1) & mask;
     }
     table[index].occupied = true;
+    table[index].hash = h;
     table[index].key = std::move(key);
     table[index].value = std::move(value);
     ++count;
@@ -590,7 +747,7 @@ struct ConstexprStringMap {
       if (!entry.occupied) {
         continue;
       }
-      auto index = static_cast<size_t>(hash(entry.key)) & mask;
+      auto index = static_cast<size_t>(entry.hash) & mask;
       while (table[index].occupied) {
         index = (index + 1) & mask;
       }
@@ -600,38 +757,92 @@ struct ConstexprStringMap {
   }
 };
 
+/// @brief CompressionMemory::values のインデックスとハッシュ値を保持し、重複文字列コピーを避ける索引
+struct ConstexprValueIndex {
+  struct Entry {
+    uint64_t hash = 0;
+    size_t value_index = 0;
+    std::string key{};
+    bool occupied = false;
+  };
+
+  std::vector<Entry> table{};
+  size_t count = 0;
+
+  constexpr auto rehash(size_t const new_size) -> void {
+    auto old = std::move(table);
+    table = std::vector<Entry>(new_size);
+    count = 0;
+    auto const mask = table.size() - 1;
+    for (auto& entry : old) {
+      if (!entry.occupied) {
+        continue;
+      }
+      auto index = static_cast<size_t>(entry.hash) & mask;
+      while (table[index].occupied) {
+        index = (index + 1) & mask;
+      }
+      table[index] = std::move(entry);
+      ++count;
+    }
+  }
+
+  constexpr auto get_or_insert(std::vector<std::string>& values, std::string value) -> std::string {
+    auto const h = fnv1a_hash(value);
+    if (table.empty()) {
+      table.resize(16);
+    } else if ((count + 1) * 2 > table.size()) {
+      rehash(table.size() * 2);
+    }
+    auto const mask = table.size() - 1;
+    auto index = static_cast<size_t>(h) & mask;
+    while (table[index].occupied) {
+      if (table[index].hash == h && values[table[index].value_index] == value) {
+        return table[index].key;
+      }
+      index = (index + 1) & mask;
+    }
+    auto const value_idx = values.size();
+    auto key = to_base62(value_idx);
+    values.push_back(std::move(value));
+    table[index].occupied = true;
+    table[index].hash = h;
+    table[index].value_index = value_idx;
+    table[index].key = key;
+    ++count;
+    return key;
+  }
+};
+
 struct CompressionMemory {
   std::vector<std::string> values;
-  ConstexprStringMap value_cache;
+  ConstexprValueIndex value_cache;
   ConstexprStringMap schema_cache;
 
   constexpr auto get_value_key(std::string value) -> std::string {
-    if (auto const* cached = value_cache.find(value)) {
-      return *cached;
-    }
-    auto const key = to_base62(values.size());
-    values.push_back(std::move(value));
-    value_cache.insert(values.back(), key);
-    return key;
+    return value_cache.get_or_insert(values, std::move(value));
   }
 
   constexpr auto get_schema(std::vector<std::string> const& keys) -> std::string {
     auto signature = make_schema_signature(keys);
-    if (auto const* cached = schema_cache.find(signature)) {
+    auto const sig_hash = fnv1a_hash(signature);
+    if (auto const* cached = schema_cache.find(signature, sig_hash)) {
       return *cached;
     }
 
-    auto encoded = std::string{"a"};
+    auto encoded = std::string{};
+    encoded.reserve(keys.size() * 3 + 2);
+    encoded.push_back('a');
     for (auto const& key : keys) {
       encoded.push_back('|');
       encoded += get_value_key(encode_string(key));
     }
-    if (encoded == "a") {
-      encoded = "a|";
+    if (encoded.size() == 1) {
+      encoded.push_back('|');
     }
 
     auto const schema_key = get_value_key(std::move(encoded));
-    schema_cache.insert(std::move(signature), schema_key);
+    schema_cache.insert(std::move(signature), schema_key, sig_hash);
     return schema_key;
   }
 };
@@ -662,8 +873,9 @@ constexpr auto check_encoded_component_length(std::string_view encoded) -> void 
   }
 }
 
-constexpr auto encode_number_lexeme(std::string_view const lexeme) -> std::string {
-  if (!validate_double_range(lexeme)) {
+constexpr auto encode_number_lexeme(std::string_view const lexeme, bool const already_validated = false)
+  -> std::string {
+  if (!already_validated && !validate_double_range(lexeme)) {
     consteval_compress_fail("yase-json: ct::compress: number out of range");
   }
   auto remaining = lexeme;
@@ -673,21 +885,21 @@ constexpr auto encode_number_lexeme(std::string_view const lexeme) -> std::strin
     remaining.remove_prefix(1);
   }
 
-  auto exp_pos = remaining.find('e');
+  auto exp_pos = find_char(remaining, 'e');
   if (exp_pos == std::string_view::npos) {
-    exp_pos = remaining.find('E');
+    exp_pos = find_char(remaining, 'E');
   }
   auto const mantissa = exp_pos == std::string_view::npos ? remaining : remaining.substr(0, exp_pos);
   auto const exp = exp_pos == std::string_view::npos ? std::string_view{} : remaining.substr(exp_pos + 1);
 
-  auto const dot_pos = mantissa.find('.');
+  auto const dot_pos = find_char(mantissa, '.');
   auto const integer = dot_pos == std::string_view::npos ? mantissa : mantissa.substr(0, dot_pos);
   auto frac = dot_pos == std::string_view::npos ? std::string_view{} : mantissa.substr(dot_pos + 1);
   if (frac.empty() && !exp.empty()) {
     frac = "0";
   }
 
-  auto is_zero_digits = [](std::string_view const digits) {
+  auto is_zero_digits = [](std::string_view const digits) noexcept {
     for (auto const c : digits) {
       if (c != '0') {
         return false;
@@ -725,7 +937,9 @@ constexpr auto encode_number_lexeme(std::string_view const lexeme) -> std::strin
     encoded += exponent_encoded;
   }
 
-  auto result = std::string{"n|"};
+  auto result = std::string{};
+  result.reserve(encoded.size() + (negative ? 3 : 2));
+  result += "n|";
   if (negative) {
     result.push_back('-');
   }
@@ -745,17 +959,19 @@ constexpr auto add_value(JsonDocument const& doc, size_t const index, bool const
     case JsonValue::Kind::Bool:
       return memory.get_value_key(value.boolean ? "b|T" : "b|F");
     case JsonValue::Kind::Number:
-      return memory.get_value_key(encode_number_lexeme(value.text));
+      return memory.get_value_key(encode_number_lexeme(value.text, true));
     case JsonValue::Kind::String:
       return memory.get_value_key(encode_string(value.text));
     case JsonValue::Kind::Array: {
-      auto encoded = std::string{"a"};
+      auto encoded = std::string{};
+      encoded.reserve(value.children.size() * 3 + 2);
+      encoded.push_back('a');
       for (auto const child : value.children) {
         encoded.push_back('|');
         encoded += add_value(doc, child, true, depth + 1, memory);
       }
-      if (encoded == "a") {
-        encoded = "a|";
+      if (encoded.size() == 1) {
+        encoded.push_back('|');
       }
       return memory.get_value_key(std::move(encoded));
     }
@@ -763,7 +979,9 @@ constexpr auto add_value(JsonDocument const& doc, size_t const index, bool const
       if (value.children.empty()) {
         return memory.get_value_key("o|");
       }
-      auto encoded = std::string{"o|"};
+      auto encoded = std::string{};
+      encoded.reserve(value.children.size() * 3 + 6);
+      encoded += "o|";
       encoded += memory.get_schema(value.keys);
       for (auto const child : value.children) {
         encoded.push_back('|');
@@ -777,7 +995,13 @@ constexpr auto add_value(JsonDocument const& doc, size_t const index, bool const
 
 constexpr auto serialize_compressed(std::vector<std::string> const& values, std::string const& root_key)
   -> std::string {
-  auto output = std::string{"[["};
+  auto estimated = size_t{6} + root_key.size();
+  for (auto const& val : values) {
+    estimated += val.size() + 3;
+  }
+  auto output = std::string{};
+  output.reserve(estimated);
+  output += "[[";
   for (size_t i = 0; i < values.size(); ++i) {
     if (i != 0) {
       output.push_back(',');
@@ -797,10 +1021,27 @@ inline constexpr auto compress_to_string(std::string_view const input) -> std::s
   return serialize_compressed(memory.values, root_key);
 }
 
+/// @brief 入力サイズに応じた最小上界の consteval 出力バッファ
+template <size_t Capacity>
+struct SizedConstevalOutputBuffer {
+  std::array<char, Capacity> data{};
+  size_t length = 0;
+};
+
+/// @brief ct::compress の出力サイズ上界を計算する
+inline constexpr auto compress_output_buffer_capacity(size_t const input_size) noexcept -> size_t {
+  if (input_size >= kMaxConstevalOutputSize / 8) {
+    return kMaxConstevalOutputSize;
+  }
+  auto const bound = input_size * 8 + 128;
+  return bound < kMaxConstevalOutputSize ? bound : kMaxConstevalOutputSize;
+}
+
 template <FixedString Input>
-[[nodiscard]] consteval auto compress_to_buffer() -> ConstevalOutputBuffer {
+[[nodiscard]] consteval auto compress_to_buffer()
+  -> SizedConstevalOutputBuffer<compress_output_buffer_capacity(Input.sv().size())> {
   auto const result = compress_to_string(Input.sv());
-  ConstevalOutputBuffer out{};
+  auto out = SizedConstevalOutputBuffer<compress_output_buffer_capacity(Input.sv().size())>{};
   if (result.size() > out.data.size()) {
     consteval_compress_fail("yase-json: ct::compress: output exceeds internal buffer");
   }
@@ -811,7 +1052,7 @@ template <FixedString Input>
   return out;
 }
 
-constexpr auto decode_compressed_number(std::string_view const encoded) -> std::string {
+constexpr auto decode_compressed_number_into(std::string_view const encoded, std::string* output) -> void {
   auto remaining = encoded;
   auto negative = false;
   if (!remaining.empty() && remaining.front() == '-') {
@@ -822,26 +1063,29 @@ constexpr auto decode_compressed_number(std::string_view const encoded) -> std::
     consteval_compress_fail("yase-json: ct::decompress: invalid number");
   }
 
-  auto const first_dot = remaining.find('.');
+  auto const first_dot = find_char(remaining, '.');
   auto number = std::string{};
+  if (negative) {
+    number.push_back('-');
+  }
   if (first_dot == std::string_view::npos) {
     auto integer = s_to_int_str(remaining);
     if (!integer) {
       consteval_compress_fail("yase-json: ct::decompress: invalid number");
     }
-    number = std::move(*integer);
+    number += *integer;
   } else {
     auto integer = s_to_int_str(remaining.substr(0, first_dot));
     if (!integer) {
       consteval_compress_fail("yase-json: ct::decompress: invalid number");
     }
     auto const remainder = remaining.substr(first_dot + 1);
-    auto const second_dot = remainder.find('.');
+    auto const second_dot = find_char(remainder, '.');
     auto fraction = s_to_int_str(remainder.substr(0, second_dot));
     if (!fraction) {
       consteval_compress_fail("yase-json: ct::decompress: invalid number");
     }
-    number = std::move(*integer);
+    number += *integer;
     number.push_back('.');
     number += reverse_string(*fraction);
 
@@ -866,17 +1110,31 @@ constexpr auto decode_compressed_number(std::string_view const encoded) -> std::
   if (!validate_double_range(number)) {
     consteval_compress_fail("yase-json: ct::decompress: number out of range");
   }
-  if (negative) {
-    auto signed_number = std::string{"-"};
-    signed_number += number;
-    return signed_number;
+  if (output != nullptr) {
+    *output += number;
   }
-  return number;
 }
 
-constexpr auto decode_node(JsonDocument const& source, JsonDocument& out, std::string_view const key,
-                           size_t const values_index, size_t const depth, size_t& node_count,
-                           size_t& byte_count, bool count_node = true) -> size_t;
+/// @brief デコード済みオブジェクトスキーマのキャッシュエントリ
+struct DecodedSchema {
+  std::vector<std::string> json_key_prefixes{};
+  std::vector<uint8_t> is_duplicate{};
+  size_t extra_nodes = 0;
+  size_t extra_bytes = 0;
+};
+
+/// @brief ct::decompress のストリーミング展開コンテキスト
+struct DecompressContext {
+  JsonDocument const& source;
+  size_t values_index = 0;
+  std::vector<size_t> schema_cache_slots{};
+  std::vector<DecodedSchema> schemas{};
+  size_t node_count = 0;
+  size_t byte_count = 0;
+};
+
+constexpr auto decode_node(DecompressContext& ctx, std::string_view const key, size_t const depth,
+                           bool const count_node, std::string* output) -> void;
 
 constexpr auto add_decoded_bytes(size_t& byte_count, size_t const amount) -> void {
   if (amount > kMaxDecompressedBytes - byte_count) {
@@ -885,32 +1143,51 @@ constexpr auto add_decoded_bytes(size_t& byte_count, size_t const amount) -> voi
   byte_count += amount;
 }
 
-constexpr auto decode_array(JsonDocument const& source, JsonDocument& out, std::string_view const encoded,
-                            size_t const values_index, size_t const depth, size_t& node_count,
-                            size_t& byte_count) -> size_t {
-  auto node = JsonValue{};
-  node.kind = JsonValue::Kind::Array;
+constexpr auto add_decoded_nodes(size_t& node_count, size_t const amount) -> void {
+  if (amount > kMaxDecompressedNodes - node_count) {
+    consteval_compress_fail("yase-json: ct::decompress: node limit exceeded");
+  }
+  node_count += amount;
+}
+
+constexpr auto decode_array(DecompressContext& ctx, std::string_view const encoded, size_t const depth,
+                            std::string* output) -> void {
+  if (output != nullptr) {
+    output->push_back('[');
+  }
   if (encoded == "a|") {
-    return append_node(out, std::move(node));
+    if (output != nullptr) {
+      output->push_back(']');
+    }
+    return;
   }
 
   auto const child_count = count_delimiters(encoded);
-  auto const max_nodes = kMaxDecompressedNodes - node_count;
-  if (child_count > max_nodes) {
-    consteval_compress_fail("yase-json: ct::decompress: node limit exceeded");
+  add_decoded_nodes(ctx.node_count, child_count);
+
+  auto pos = size_t{2};
+  auto first = true;
+  while (pos <= encoded.size()) {
+    auto const next = find_char(encoded, '|', pos);
+    auto const token = next == std::string_view::npos ? encoded.substr(pos) : encoded.substr(pos, next - pos);
+    if (!first && output != nullptr) {
+      output->push_back(',');
+    }
+    first = false;
+    decode_node(ctx, token, depth + 1, false, output);
+    if (next == std::string_view::npos) {
+      break;
+    }
+    pos = next + 1;
   }
-  node_count += child_count;
-  auto const parts = split_preserving_empty(encoded);
-  node.children.reserve(parts.size() - 1);
-  for (size_t i = 1; i < parts.size(); ++i) {
-    node.children.push_back(
-      decode_node(source, out, parts[i], values_index, depth + 1, node_count, byte_count, false));
+
+  if (output != nullptr) {
+    output->push_back(']');
   }
-  return append_node(out, std::move(node));
 }
 
-constexpr auto lookup_schema_encoded(JsonDocument const& source, std::string_view const key,
-                                     size_t const values_index) -> std::string_view {
+constexpr auto lookup_schema_entry(JsonDocument const& source, std::string_view const key,
+                                   size_t const values_index) -> std::pair<size_t, std::string_view> {
   auto const index = from_base62(key);
   if (!index) {
     consteval_compress_fail("yase-json: ct::decompress: invalid value key");
@@ -923,15 +1200,16 @@ constexpr auto lookup_schema_encoded(JsonDocument const& source, std::string_vie
   if (encoded_node.kind != JsonValue::Kind::String) {
     consteval_compress_fail("yase-json: ct::decompress: encoded value must be a string");
   }
-  return encoded_node.text;
+  return {static_cast<size_t>(*index), encoded_node.text};
 }
 
-constexpr auto decode_schema_plain_string(std::string_view const encoded, size_t& byte_count) -> std::string {
+constexpr auto decode_schema_plain_string(std::string_view const encoded, size_t& byte_count)
+  -> std::string_view {
   if (encoded.size() > 1 && encoded[1] == '|') {
     switch (encoded[0]) {
       case 's':
         add_decoded_bytes(byte_count, encoded.size() - 2);
-        return string_from_view(encoded.substr(2));
+        return encoded.substr(2);
       case 'a':
       case 'b':
       case 'n':
@@ -943,12 +1221,13 @@ constexpr auto decode_schema_plain_string(std::string_view const encoded, size_t
     }
   }
   add_decoded_bytes(byte_count, encoded.size());
-  return string_from_view(encoded);
+  return encoded;
 }
 
 constexpr auto decode_schema_key(JsonDocument const& source, std::string_view const key,
-                                 size_t const values_index, size_t& byte_count) -> std::string {
-  auto const encoded = lookup_schema_encoded(source, key, values_index);
+                                 size_t const values_index, size_t& byte_count) -> std::string_view {
+  auto const [idx, encoded] = lookup_schema_entry(source, key, values_index);
+  (void)idx;
   if (encoded.size() > 1 && encoded[1] == '|') {
     switch (encoded[0]) {
       case 'a':
@@ -964,119 +1243,173 @@ constexpr auto decode_schema_key(JsonDocument const& source, std::string_view co
   return decode_schema_plain_string(encoded, byte_count);
 }
 
-constexpr auto decode_schema(JsonDocument const& source, std::string_view const key,
-                             size_t const values_index, size_t& node_count,
-                             size_t& byte_count) -> std::vector<std::string> {
-  auto const encoded = lookup_schema_encoded(source, key, values_index);
+constexpr auto decode_schema(DecompressContext& ctx, std::string_view const key) -> size_t {
+  auto const [schema_value_idx, encoded] = lookup_schema_entry(ctx.source, key, ctx.values_index);
+  auto const cached_slot = ctx.schema_cache_slots[schema_value_idx];
+  if (cached_slot != 0) {
+    auto const schema_idx = cached_slot - 1;
+    auto const& schema = ctx.schemas[schema_idx];
+    add_decoded_nodes(ctx.node_count, schema.extra_nodes);
+    add_decoded_bytes(ctx.byte_count, schema.extra_bytes);
+    return schema_idx;
+  }
+
+  auto const start_nodes = ctx.node_count;
+  auto const start_bytes = ctx.byte_count;
+  auto schema = DecodedSchema{};
+
   if (encoded.size() > 1 && encoded[1] == '|' && encoded[0] == 'a') {
-    add_decoded_bytes(byte_count, encoded.size());
-    if (encoded == "a|") {
-      return {};
+    add_decoded_bytes(ctx.byte_count, encoded.size());
+    if (encoded != "a|") {
+      auto const key_count = count_delimiters(encoded);
+      add_decoded_nodes(ctx.node_count, key_count);
+      schema.json_key_prefixes.reserve(key_count);
+      schema.is_duplicate.reserve(key_count);
+
+      auto seen_keys = std::vector<std::string>{};
+      seen_keys.reserve(key_count);
+      auto key_index = ObjectKeyIndex{};
+
+      auto pos = size_t{2};
+      while (pos <= encoded.size()) {
+        auto const next = find_char(encoded, '|', pos);
+        auto const part =
+          next == std::string_view::npos ? encoded.substr(pos) : encoded.substr(pos, next - pos);
+        auto const decoded_key = decode_schema_key(ctx.source, part, ctx.values_index, ctx.byte_count);
+
+        auto key_hash = uint64_t{0};
+        auto const existing = key_index.find_or_prepare(seen_keys, decoded_key, key_hash);
+        if (existing < seen_keys.size()) {
+          schema.is_duplicate.push_back(1);
+          schema.json_key_prefixes.emplace_back();
+        } else {
+          auto const new_idx = seen_keys.size();
+          seen_keys.push_back(string_from_view(decoded_key));
+          key_index.record_inserted(new_idx, key_hash);
+          schema.is_duplicate.push_back(0);
+          auto prefix = std::string{};
+          prefix.reserve(decoded_key.size() + 3);
+          append_json_string(prefix, decoded_key);
+          prefix.push_back(':');
+          schema.json_key_prefixes.push_back(std::move(prefix));
+        }
+
+        if (next == std::string_view::npos) {
+          break;
+        }
+        pos = next + 1;
+      }
     }
-    auto const key_count = count_delimiters(encoded);
-    auto const max_nodes = kMaxDecompressedNodes - node_count;
-    if (key_count > max_nodes) {
-      consteval_compress_fail("yase-json: ct::decompress: node limit exceeded");
+  } else {
+    if (encoded.size() > 1 && encoded[1] == '|') {
+      switch (encoded[0]) {
+        case 'b':
+        case 'n':
+        case 'N':
+        case 'o':
+          consteval_compress_fail("yase-json: ct::decompress: object key schema must be string or array");
+        default:
+          break;
+      }
     }
-    node_count += key_count;
-    auto const parts = split_preserving_empty(encoded);
-    auto keys = std::vector<std::string>{};
-    keys.reserve(parts.size() - 1);
-    for (size_t i = 1; i < parts.size(); ++i) {
-      keys.push_back(decode_schema_key(source, parts[i], values_index, byte_count));
-    }
-    return keys;
+    auto const decoded_key = decode_schema_plain_string(encoded, ctx.byte_count);
+    schema.is_duplicate.push_back(0);
+    auto prefix = std::string{};
+    prefix.reserve(decoded_key.size() + 3);
+    append_json_string(prefix, decoded_key);
+    prefix.push_back(':');
+    schema.json_key_prefixes.push_back(std::move(prefix));
   }
-  if (encoded.size() > 1 && encoded[1] == '|') {
-    switch (encoded[0]) {
-      case 'b':
-      case 'n':
-      case 'N':
-      case 'o':
-        consteval_compress_fail("yase-json: ct::decompress: object key schema must be string or array");
-      default:
-        break;
-    }
-  }
-  auto keys = std::vector<std::string>{};
-  keys.push_back(decode_schema_plain_string(encoded, byte_count));
-  return keys;
+
+  schema.extra_nodes = ctx.node_count - start_nodes;
+  schema.extra_bytes = ctx.byte_count - start_bytes;
+  auto const schema_idx = ctx.schemas.size();
+  ctx.schemas.push_back(std::move(schema));
+  ctx.schema_cache_slots[schema_value_idx] = schema_idx + 1;
+  return schema_idx;
 }
 
-constexpr auto decode_object(JsonDocument const& source, JsonDocument& out, std::string_view const encoded,
-                             size_t const values_index, size_t const depth, size_t& node_count,
-                             size_t& byte_count) -> size_t {
+constexpr auto decode_object(DecompressContext& ctx, std::string_view const encoded, size_t const depth,
+                             std::string* output) -> void {
   if (encoded == "o|") {
-    auto node = JsonValue{};
-    node.kind = JsonValue::Kind::Object;
-    return append_node(out, std::move(node));
+    if (output != nullptr) {
+      *output += "{}";
+    }
+    return;
   }
 
   auto const child_count = count_delimiters(encoded);
-  auto const max_nodes = kMaxDecompressedNodes - node_count;
-  if (child_count > max_nodes) {
-    consteval_compress_fail("yase-json: ct::decompress: node limit exceeded");
-  }
-  node_count += child_count;
-  auto const parts = split_preserving_empty(encoded);
-  if (parts.size() < 2) {
+  add_decoded_nodes(ctx.node_count, child_count);
+  if (child_count < 1) {
     consteval_compress_fail("yase-json: ct::decompress: malformed object encoding");
   }
 
-  auto keys = decode_schema(source, parts[1], values_index, node_count, byte_count);
+  auto const schema_end = find_char(encoded, '|', 2);
+  auto const schema_key =
+    schema_end == std::string_view::npos ? encoded.substr(2) : encoded.substr(2, schema_end - 2);
+  auto const schema_idx = decode_schema(ctx, schema_key);
 
-  if (parts.size() - 2 != keys.size()) {
+  auto const value_count = child_count - 1;
+  auto const key_count = ctx.schemas[schema_idx].is_duplicate.size();
+  if (value_count != key_count) {
     consteval_compress_fail("yase-json: ct::decompress: object key/value count mismatch");
   }
 
-  auto children = std::vector<size_t>{};
-  children.reserve(keys.size());
-  for (size_t i = 0; i < keys.size(); ++i) {
-    children.push_back(
-      decode_node(source, out, parts[i + 2], values_index, depth + 1, node_count, byte_count, false));
+  if (output != nullptr) {
+    output->push_back('{');
   }
-
-  auto node = JsonValue{};
-  node.kind = JsonValue::Kind::Object;
-  for (size_t i = 0; i < keys.size(); ++i) {
-    auto duplicate = false;
-    for (auto const& existing : node.keys) {
-      if (existing == keys[i]) {
-        duplicate = true;
-        break;
+  auto emitted_any = false;
+  if (key_count > 0) {
+    auto pos = schema_end + 1;
+    for (size_t i = 0; i < key_count; ++i) {
+      auto const next = find_char(encoded, '|', pos);
+      auto const val_key =
+        next == std::string_view::npos ? encoded.substr(pos) : encoded.substr(pos, next - pos);
+      auto const is_dup = ctx.schemas[schema_idx].is_duplicate[i] != 0;
+      if (!is_dup && output != nullptr) {
+        if (emitted_any) {
+          output->push_back(',');
+        }
+        *output += ctx.schemas[schema_idx].json_key_prefixes[i];
+        decode_node(ctx, val_key, depth + 1, false, output);
+        emitted_any = true;
+      } else {
+        decode_node(ctx, val_key, depth + 1, false, nullptr);
+      }
+      if (next != std::string_view::npos) {
+        pos = next + 1;
       }
     }
-    if (!duplicate) {
-      node.keys.push_back(std::move(keys[i]));
-      node.children.push_back(children[i]);
-    }
   }
-  return append_node(out, std::move(node));
+  if (output != nullptr) {
+    output->push_back('}');
+  }
 }
 
-constexpr auto decode_node(JsonDocument const& source, JsonDocument& out, std::string_view const key,
-                           size_t const values_index, size_t const depth, size_t& node_count,
-                           size_t& byte_count, bool const count_node) -> size_t {
+constexpr auto decode_node(DecompressContext& ctx, std::string_view const key, size_t const depth,
+                           bool const count_node, std::string* output) -> void {
   if (depth >= kMaxDepth) {
     consteval_compress_fail("yase-json: ct::decompress: depth limit exceeded");
   }
-  if (count_node && ++node_count > kMaxDecompressedNodes) {
-    consteval_compress_fail("yase-json: ct::decompress: node limit exceeded");
+  if (count_node) {
+    add_decoded_nodes(ctx.node_count, 1);
   }
   if (key.empty() || key == "_") {
-    auto node = JsonValue{};
-    return append_node(out, std::move(node));
+    if (output != nullptr) {
+      *output += "null";
+    }
+    return;
   }
 
   auto const index = from_base62(key);
   if (!index) {
     consteval_compress_fail("yase-json: ct::decompress: invalid value key");
   }
-  auto const& values_node = source.nodes[values_index];
+  auto const& values_node = ctx.source.nodes[ctx.values_index];
   if (*index >= values_node.children.size()) {
     consteval_compress_fail("yase-json: ct::decompress: value key out of range");
   }
-  auto const& encoded_node = source.nodes[values_node.children[*index]];
+  auto const& encoded_node = ctx.source.nodes[values_node.children[*index]];
   if (encoded_node.kind != JsonValue::Kind::String) {
     consteval_compress_fail("yase-json: ct::decompress: encoded value must be a string");
   }
@@ -1085,46 +1418,46 @@ constexpr auto decode_node(JsonDocument const& source, JsonDocument& out, std::s
   if (encoded.size() > 1 && encoded[1] == '|') {
     switch (encoded[0]) {
       case 'a':
-        add_decoded_bytes(byte_count, encoded.size());
-        return decode_array(source, out, encoded, values_index, depth, node_count, byte_count);
+        add_decoded_bytes(ctx.byte_count, encoded.size());
+        decode_array(ctx, encoded, depth, output);
+        return;
       case 'b': {
         if (encoded != "b|T" && encoded != "b|F") {
           consteval_compress_fail("yase-json: ct::decompress: unknown boolean encoding");
         }
-        auto node = JsonValue{};
-        node.kind = JsonValue::Kind::Bool;
-        node.boolean = encoded == "b|T";
-        return append_node(out, std::move(node));
+        if (output != nullptr) {
+          *output += encoded == "b|T" ? "true" : "false";
+        }
+        return;
       }
       case 'n': {
-        add_decoded_bytes(byte_count, number_decode_cost(std::string_view{encoded}.substr(2)));
-        auto node = JsonValue{};
-        node.kind = JsonValue::Kind::Number;
-        node.text = decode_compressed_number(std::string_view{encoded}.substr(2));
-        return append_node(out, std::move(node));
+        auto const num_view = std::string_view{encoded}.substr(2);
+        add_decoded_bytes(ctx.byte_count, number_decode_cost(num_view));
+        decode_compressed_number_into(num_view, output);
+        return;
       }
       case 'N':
         consteval_compress_fail("yase-json: ct::decompress: special number is not supported");
       case 'o':
-        add_decoded_bytes(byte_count, encoded.size());
-        return decode_object(source, out, encoded, values_index, depth, node_count, byte_count);
+        add_decoded_bytes(ctx.byte_count, encoded.size());
+        decode_object(ctx, encoded, depth, output);
+        return;
       case 's': {
-        add_decoded_bytes(byte_count, encoded.size() - 2);
-        auto node = JsonValue{};
-        node.kind = JsonValue::Kind::String;
-        node.text = string_from_view(std::string_view{encoded}.substr(2));
-        return append_node(out, std::move(node));
+        add_decoded_bytes(ctx.byte_count, encoded.size() - 2);
+        if (output != nullptr) {
+          append_json_string(*output, std::string_view{encoded}.substr(2));
+        }
+        return;
       }
       default:
         break;
     }
   }
 
-  add_decoded_bytes(byte_count, encoded.size());
-  auto node = JsonValue{};
-  node.kind = JsonValue::Kind::String;
-  node.text = string_from_view(encoded);
-  return append_node(out, std::move(node));
+  add_decoded_bytes(ctx.byte_count, encoded.size());
+  if (output != nullptr) {
+    append_json_string(*output, encoded);
+  }
 }
 
 inline constexpr auto decompress_to_string(std::string_view const input) -> std::string {
@@ -1145,14 +1478,17 @@ inline constexpr auto decompress_to_string(std::string_view const input) -> std:
     consteval_compress_fail("yase-json: ct::decompress: root key must be a string");
   }
 
-  auto out = JsonDocument{};
-  auto node_count = size_t{0};
-  auto byte_count = size_t{0};
-  auto const out_root =
-    decode_node(parsed.doc, out, root_key_node.text, values_index, 0, node_count, byte_count);
-
+  auto ctx = DecompressContext{
+    .source = parsed.doc,
+    .values_index = values_index,
+    .schema_cache_slots = std::vector<size_t>(values_node.children.size(), 0),
+    .schemas = {},
+    .node_count = 0,
+    .byte_count = 0,
+  };
   auto result = std::string{};
-  serialize_json(out, out_root, result);
+  result.reserve(input.size());
+  decode_node(ctx, root_key_node.text, 0, true, &result);
   return result;
 }
 
