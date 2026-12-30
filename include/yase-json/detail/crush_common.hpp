@@ -325,20 +325,100 @@ constexpr auto swap_internal(std::basic_string_view<CharT> const input,
 
 /// @brief JSON 構造文字と短縮記号を相互置換する
 inline constexpr auto json_crush_swap = [](std::u16string_view const input, bool const forward = true) {
-  auto string = to_basic_string(input);
-  auto const groups = std::array{
-    std::pair{std::u16string_view{u"\""}, std::u16string_view{u"'"}},
-    std::pair{std::u16string_view{u"':"}, std::u16string_view{u"!"}},
-    std::pair{std::u16string_view{u",'"}, std::u16string_view{u"~"}},
-    std::pair{std::u16string_view{u"}"}, std::u16string_view{u")"}},
-    std::pair{std::u16string_view{u"{"}, std::u16string_view{u"("}},
-  };
-  if (forward) {
-    for (auto const& [l, r] : groups) string = swap_internal(std::u16string_view{string}, l, r);
-  } else {
-    for (int i = 4; i >= 0; --i) string = swap_internal(std::u16string_view{string}, groups[i].first, groups[i].second);
+  if (!forward) {
+    auto string = to_basic_string(input);
+    auto const groups = std::array{
+      std::pair{std::u16string_view{u"\""}, std::u16string_view{u"'"}},
+      std::pair{std::u16string_view{u"':"}, std::u16string_view{u"!"}},
+      std::pair{std::u16string_view{u",'"}, std::u16string_view{u"~"}},
+      std::pair{std::u16string_view{u"}"}, std::u16string_view{u")"}},
+      std::pair{std::u16string_view{u"{"}, std::u16string_view{u"("}},
+    };
+    for (int i = 4; i >= 0; --i) {
+      string = swap_internal(std::u16string_view{string}, groups[i].first, groups[i].second);
+    }
+    return string;
   }
-  return string;
+
+  // forward 方向の 5 組の相互置換を 1 パスへ融合して走査・確保回数を削減する
+  auto output = std::u16string{};
+  output.reserve(input.size());
+  auto emit_final = [&](char16_t const c) {
+    if (c == u'}') {
+      output.push_back(u')');
+    } else if (c == u')') {
+      output.push_back(u'}');
+    } else if (c == u'{') {
+      output.push_back(u'(');
+    } else if (c == u'(') {
+      output.push_back(u'{');
+    } else {
+      output.push_back(c);
+    }
+  };
+  auto pending_comma = false;
+  auto feed_stage3 = [&](char16_t const c) {
+    while (true) {
+      if (pending_comma) {
+        if (c == u'\'') {
+          pending_comma = false;
+          emit_final(u'~');
+          return;
+        }
+        pending_comma = false;
+        emit_final(u',');
+        continue;
+      }
+      if (c == u',') {
+        pending_comma = true;
+        return;
+      }
+      if (c == u'~') {
+        emit_final(u',');
+        emit_final(u'\'');
+        return;
+      }
+      emit_final(c);
+      return;
+    }
+  };
+  auto pending_quote = false;
+  auto feed_stage2 = [&](char16_t const c) {
+    while (true) {
+      if (pending_quote) {
+        if (c == u':') {
+          pending_quote = false;
+          feed_stage3(u'!');
+          return;
+        }
+        pending_quote = false;
+        feed_stage3(u'\'');
+        continue;
+      }
+      if (c == u'\'') {
+        pending_quote = true;
+        return;
+      }
+      if (c == u'!') {
+        feed_stage3(u'\'');
+        feed_stage3(u':');
+        return;
+      }
+      feed_stage3(c);
+      return;
+    }
+  };
+  for (auto const raw : input) {
+    auto const c = raw == u'"' ? u'\'' : (raw == u'\'' ? u'"' : raw);
+    feed_stage2(c);
+  }
+  if (pending_quote) {
+    feed_stage3(u'\'');
+  }
+  if (pending_comma) {
+    emit_final(u',');
+  }
+  return output;
 };
 
 /// @brief reverse 方向の json_crush_swap を上限付きで実行する
@@ -528,6 +608,7 @@ inline constexpr auto uncrush_with_limit(std::string_view const input, size_t co
 
   auto work = size_t{0};
   if (delimiter_pos != std::u16string::npos) {
+    auto scratch = std::u16string{};
     for (auto const replacement : split) {
       if (uncrushed.size() > (max_work - work) / 2) {
         return err("Uncrush work limit exceeded");
@@ -559,19 +640,19 @@ inline constexpr auto uncrush_with_limit(std::string_view const input, size_t co
       }
       work += new_size;
 
-      auto rebuilt = std::u16string{};
-      rebuilt.reserve(new_size);
+      scratch.clear();
+      scratch.reserve(new_size);
       auto pos = size_t{0};
       for (size_t i = 0; i < count; ++i) {
         auto const found = uncrushed.find(replacement, pos);
-        rebuilt.append(uncrushed, pos, found - pos);
+        scratch.append(uncrushed, pos, found - pos);
         if (!original.empty()) {
-          rebuilt.append(original.data(), original.size());
+          scratch.append(original.data(), original.size());
         }
         pos = found + 1;
       }
-      rebuilt.append(uncrushed, pos, last - pos);
-      uncrushed = std::move(rebuilt);
+      scratch.append(uncrushed, pos, last - pos);
+      std::swap(uncrushed, scratch);
     }
   }
 
@@ -588,6 +669,470 @@ inline constexpr auto uncrush_with_limit(std::string_view const input, size_t co
     return std::unexpected(std::move(converted).error());
   }
   return std::move(*converted);
+}
+
+/// @brief 候補文字列の重複判定用 constexpr オープンアドレス法ハッシュ集合
+class CandidateIndexSet {
+public:
+  struct Slot {
+    uint64_t hash = 0;
+    size_t index = 0;
+    bool occupied = false;
+  };
+
+  explicit constexpr CandidateIndexSet(size_t const expected_count) {
+    auto capacity = size_t{16};
+    while (capacity < expected_count * 2) {
+      capacity <<= 1;
+    }
+    slots_.resize(capacity);
+  }
+
+  /// @brief 未登録なら index を登録して true、既存なら false を返す
+  [[nodiscard]] constexpr auto try_insert(std::u16string_view const key, uint64_t const h,
+                                          std::vector<OrderedCandidate> const& pool,
+                                          size_t const index) -> bool {
+    if ((count_ + 1) * 2 > slots_.size()) {
+      rehash(slots_.size() * 2);
+    }
+    auto const mask = slots_.size() - 1;
+    auto pos = static_cast<size_t>(h) & mask;
+    while (slots_[pos].occupied) {
+      if (slots_[pos].hash == h && pool[slots_[pos].index].value == key) {
+        return false;
+      }
+      pos = (pos + 1) & mask;
+    }
+    slots_[pos] = {h, index, true};
+    ++count_;
+    return true;
+  }
+
+private:
+  constexpr auto rehash(size_t const new_size) -> void {
+    auto old = std::move(slots_);
+    slots_.assign(new_size, Slot{});
+    auto const mask = new_size - 1;
+    for (auto const& slot : old) {
+      if (!slot.occupied) {
+        continue;
+      }
+      auto pos = static_cast<size_t>(slot.hash) & mask;
+      while (slots_[pos].occupied) {
+        pos = (pos + 1) & mask;
+      }
+      slots_[pos] = slot;
+    }
+  }
+
+  std::vector<Slot> slots_;
+  size_t count_ = 0;
+};
+
+/**
+ * @brief 圧縮候補を列挙する（長さ別の段階的枝刈り＋シングルトン早期スキップ）
+ * @param string 対象文字列（UTF-16）
+ * @param max_len 候補とする部分文字列の最大長（排他）
+ * @return 初出位置・長さ順に並んだ候補一覧
+ */
+[[nodiscard]] constexpr auto build_initial_candidates(std::u16string_view const string,
+                                                      int64_t const max_len) -> std::vector<OrderedCandidate> {
+  auto candidates = std::vector<OrderedCandidate>{};
+  auto const size = string.size();
+  if (size < 2 || max_len <= 2) {
+    return candidates;
+  }
+
+  struct HashPos {
+    uint64_t hash;
+    size_t pos;
+  };
+  struct FoundCandidate {
+    OrderedCandidate candidate;
+    size_t first_pos;
+    size_t len;
+  };
+
+  RollingHash const hasher{string};
+  auto const max_length = static_cast<size_t>(max_len);
+
+  // 先頭が下位サロゲートの位置はどの長さでも孤立サロゲートになるため最初から除外
+  auto active_positions = std::vector<size_t>{};
+  active_positions.reserve(size - 1);
+  for (size_t i = 0; i + 2 <= size; ++i) {
+    if (!is_low_surrogate(string[i])) {
+      active_positions.push_back(i);
+    }
+  }
+
+  auto entries = std::vector<HashPos>{};
+  auto next_active = std::vector<size_t>{};
+  auto found = std::vector<FoundCandidate>{};
+
+  for (size_t len = 2; len < max_length && len <= size; ++len) {
+    if (active_positions.size() < 2) {
+      break;
+    }
+    entries.clear();
+    entries.reserve(active_positions.size());
+    for (auto const pos : active_positions) {
+      if (pos + len <= size) {
+        entries.push_back({hasher.slice(pos, len), pos});
+      }
+    }
+    if (entries.size() < 2) {
+      break;
+    }
+
+    std::sort(entries.begin(), entries.end(), [](HashPos const& a, HashPos const& b) noexcept {
+      if (a.hash != b.hash) {
+        return a.hash < b.hash;
+      }
+      return a.pos < b.pos;
+    });
+
+    next_active.clear();
+    auto const can_extend = (len + 1 < max_length) && (len + 1 <= size);
+
+    for (size_t gi = 0; gi < entries.size();) {
+      auto const hash = entries[gi].hash;
+      auto group_end = gi + 1;
+      while (group_end < entries.size() && entries[group_end].hash == hash) {
+        ++group_end;
+      }
+      if (group_end - gi <= 1) {
+        gi = group_end;
+        continue;
+      }
+
+      // 高速パス: ハッシュ衝突がなければ追加アロケーションなしで直接カウント
+      auto const first_sub = string.substr(entries[gi].pos, len);
+      auto all_equal = true;
+      for (size_t k = gi + 1; k < group_end; ++k) {
+        if (string.substr(entries[k].pos, len) != first_sub) {
+          all_equal = false;
+          break;
+        }
+      }
+
+      if (all_equal) {
+        auto count = int64_t{0};
+        auto next_allowed = size_t{0};
+        for (size_t k = gi; k < group_end; ++k) {
+          auto const pos = entries[k].pos;
+          if (count == 0 || pos >= next_allowed) {
+            ++count;
+            next_allowed = pos + len;
+          }
+        }
+        if (count > 1) {
+          if (can_extend) {
+            for (size_t k = gi; k < group_end; ++k) {
+              if (entries[k].pos + len + 1 <= size) {
+                next_active.push_back(entries[k].pos);
+              }
+            }
+          }
+          if (!has_unmatched_surrogate(first_sub)) {
+            found.push_back({OrderedCandidate{to_basic_string(first_sub), count, encoded_uri_length(first_sub)},
+                             entries[gi].pos, len});
+          }
+        }
+      } else {
+        struct SubGroup {
+          std::u16string_view sub;
+          std::vector<size_t> positions;
+        };
+        auto subgroups = std::vector<SubGroup>{};
+        for (size_t k = gi; k < group_end; ++k) {
+          auto const pos = entries[k].pos;
+          auto const sub = string.substr(pos, len);
+          auto matched = false;
+          for (auto& group : subgroups) {
+            if (group.sub == sub) {
+              group.positions.push_back(pos);
+              matched = true;
+              break;
+            }
+          }
+          if (!matched) {
+            subgroups.push_back({sub, {pos}});
+          }
+        }
+        for (auto const& group : subgroups) {
+          if (group.positions.size() <= 1) {
+            continue;
+          }
+          auto const count = greedy_non_overlapping_count(group.positions, len);
+          if (count > 1) {
+            if (can_extend) {
+              for (auto const pos : group.positions) {
+                if (pos + len + 1 <= size) {
+                  next_active.push_back(pos);
+                }
+              }
+            }
+            if (!has_unmatched_surrogate(group.sub)) {
+              found.push_back({OrderedCandidate{to_basic_string(group.sub), count, encoded_uri_length(group.sub)},
+                               group.positions[0], len});
+            }
+          }
+        }
+      }
+
+      gi = group_end;
+    }
+
+    std::swap(active_positions, next_active);
+  }
+
+  std::sort(found.begin(), found.end(), [](FoundCandidate const& a, FoundCandidate const& b) noexcept {
+    if (a.first_pos != b.first_pos) {
+      return a.first_pos < b.first_pos;
+    }
+    return a.len < b.len;
+  });
+
+  candidates.reserve(found.size());
+  for (auto& entry : found) {
+    candidates.push_back(std::move(entry.candidate));
+  }
+  return candidates;
+}
+
+/**
+ * @brief 候補の非重複出現回数を再計算し、1 回以下の候補を除去する
+ * @param string 現在の文字列
+ * @param candidates 更新対象の候補一覧
+ */
+constexpr auto count_candidates(std::u16string_view const string,
+                                std::vector<OrderedCandidate>& candidates) -> void {
+  if (candidates.empty()) {
+    return;
+  }
+
+  // 候補数が少ない場合は単純な find ループの方が高速
+  if (candidates.size() <= 64 || string.size() < 2) {
+    auto write_idx = size_t{0};
+    for (size_t read_idx = 0; read_idx < candidates.size(); ++read_idx) {
+      auto& c = candidates[read_idx];
+      auto count = int64_t{0};
+      auto pos = size_t{0};
+      auto const pattern = std::u16string_view{c.value};
+      auto const step = pattern.size();
+      while ((pos = string.find(pattern, pos)) != std::u16string_view::npos) {
+        ++count;
+        pos += step;
+      }
+      if (count > 1) {
+        c.count = count;
+        if (write_idx != read_idx) {
+          candidates[write_idx] = std::move(c);
+        }
+        ++write_idx;
+      }
+    }
+    candidates.resize(write_idx);
+    return;
+  }
+
+  // 候補数が多い場合は RollingHash + ハッシュテーブルで O(L * distinct_lengths + C) へ削減
+  auto max_cand_len = size_t{0};
+  for (auto const& c : candidates) {
+    if (c.value.size() > max_cand_len) {
+      max_cand_len = c.value.size();
+    }
+  }
+  auto const scan_max_len = std::min(max_cand_len, string.size());
+  auto len_present = std::vector<bool>(scan_max_len + 1, false);
+
+  struct Slot {
+    uint64_t hash = 0;
+    size_t len = 0;
+    size_t cand_idx = 0;
+    int64_t count = 0;
+    size_t next_allowed = 0;
+    bool occupied = false;
+  };
+
+  auto capacity = size_t{16};
+  while (capacity < candidates.size() * 2) {
+    capacity <<= 1;
+  }
+  auto slots = std::vector<Slot>(capacity);
+  auto const mask = capacity - 1;
+  auto mix_key = [](uint64_t const h, size_t const len) noexcept -> size_t {
+    return static_cast<size_t>(h ^ (static_cast<uint64_t>(len) * uint64_t{0x9e3779b97f4a7c15ull}));
+  };
+
+  for (size_t i = 0; i < candidates.size(); ++i) {
+    auto const len = candidates[i].value.size();
+    candidates[i].count = 0;
+    if (len < 2 || len > scan_max_len) {
+      continue;
+    }
+    len_present[len] = true;
+    auto const h = RollingHash::hash(candidates[i].value);
+    auto slot_pos = mix_key(h, len) & mask;
+    while (slots[slot_pos].occupied) {
+      slot_pos = (slot_pos + 1) & mask;
+    }
+    slots[slot_pos] = {h, len, i, 0, 0, true};
+  }
+
+  RollingHash const hasher{string};
+  for (size_t len = 2; len <= scan_max_len; ++len) {
+    if (!len_present[len]) {
+      continue;
+    }
+    auto const limit = string.size() - len;
+    for (size_t pos = 0; pos <= limit; ++pos) {
+      auto const h = hasher.slice(pos, len);
+      auto slot_pos = mix_key(h, len) & mask;
+      while (slots[slot_pos].occupied) {
+        auto& slot = slots[slot_pos];
+        if (slot.hash == h && slot.len == len &&
+            string.substr(pos, len) == candidates[slot.cand_idx].value) {
+          if (slot.count == 0 || pos >= slot.next_allowed) {
+            ++slot.count;
+            slot.next_allowed = pos + len;
+          }
+          break;
+        }
+        slot_pos = (slot_pos + 1) & mask;
+      }
+    }
+  }
+
+  for (auto const& slot : slots) {
+    if (slot.occupied) {
+      candidates[slot.cand_idx].count = slot.count;
+    }
+  }
+
+  auto write_idx = size_t{0};
+  for (size_t read_idx = 0; read_idx < candidates.size(); ++read_idx) {
+    if (candidates[read_idx].count > 1) {
+      if (write_idx != read_idx) {
+        candidates[write_idx] = std::move(candidates[read_idx]);
+      }
+      ++write_idx;
+    }
+  }
+  candidates.resize(write_idx);
+}
+
+/**
+ * @brief JSONCrush の貪欲置換ループを実行する（runtime / consteval 共通）
+ * @param string 対象文字列（UTF-16）
+ * @param max_len 候補とする部分文字列の最大長
+ * @param on_replacement 置換決定時に呼ばれるコールバック
+ * @return 圧縮本体と復元用 split 文字列
+ */
+template <typename OnReplacement>
+constexpr auto run_greedy_loop(std::u16string string, int64_t const max_len, OnReplacement&& on_replacement)
+  -> JSCrushResult {
+  auto split_string = std::u16string{};
+  auto candidates = build_initial_candidates(string, max_len);
+  auto replace_pos = static_cast<int>(replacement_characters_utf16.size());
+
+  // 置換で新たに出現する文字は replace_char のみ（候補部分文字列は辞書へ再追記される）
+  auto present = std::array<uint64_t, 1024>{};
+  auto mark_present = [&](char16_t const c) noexcept {
+    auto const v = static_cast<uint16_t>(c);
+    present[v >> 6] |= (uint64_t{1} << (v & 63));
+  };
+  auto is_present = [&](char16_t const c) noexcept -> bool {
+    auto const v = static_cast<uint16_t>(c);
+    return (present[v >> 6] & (uint64_t{1} << (v & 63))) != 0;
+  };
+  for (auto const c : string) {
+    mark_present(c);
+  }
+
+  auto const delim_len = encoded_uri_length(std::u16string_view{&JSON_CRUSH_DELIMITER, 1});
+  auto next_candidates = std::vector<OrderedCandidate>{};
+
+  while (true) {
+    auto replace_char = char16_t{0};
+    while (replace_pos > 0) {
+      auto const c = replacement_characters_utf16[--replace_pos];
+      if (!is_present(c)) {
+        replace_char = c;
+        break;
+      }
+    }
+    if (replace_char == 0) {
+      break;
+    }
+
+    auto best_idx = size_t{0};
+    auto best_delta = int64_t{0};
+    auto const rep_len = encoded_uri_length(std::u16string_view{&replace_char, 1});
+
+    auto write_idx = size_t{0};
+    for (size_t read_idx = 0; read_idx < candidates.size(); ++read_idx) {
+      auto& candidate = candidates[read_idx];
+      auto const base_delta =
+        (candidate.count - 1) * candidate.encoded_length - (candidate.count + 2) * rep_len;
+      if (base_delta <= 0) {
+        continue;
+      }
+      auto delta = base_delta;
+      if (split_string.empty()) {
+        delta -= delim_len;
+      }
+      if (delta > best_delta) {
+        best_delta = delta;
+        best_idx = write_idx;
+      }
+      if (write_idx != read_idx) {
+        candidates[write_idx] = std::move(candidate);
+      }
+      ++write_idx;
+    }
+    candidates.resize(write_idx);
+    if (best_delta <= 0 || candidates.empty()) {
+      break;
+    }
+
+    auto const best_sub = candidates[best_idx].value;
+    on_replacement(best_sub, replace_char);
+    string = replace_all_with_char<char16_t>(string, best_sub, replace_char);
+    string.push_back(replace_char);
+    string.append(best_sub);
+    split_string.push_back(replace_char);
+    mark_present(replace_char);
+
+    next_candidates.clear();
+    next_candidates.reserve(candidates.size());
+    auto seen = CandidateIndexSet{candidates.size()};
+    for (auto& candidate : candidates) {
+      if (candidate.value.find(best_sub) == std::u16string::npos) {
+        if (candidate.value.size() < 2) {
+          continue;
+        }
+        auto const h = RollingHash::hash(candidate.value);
+        if (seen.try_insert(candidate.value, h, next_candidates, next_candidates.size())) {
+          next_candidates.push_back({std::move(candidate.value), 0, candidate.encoded_length});
+        }
+      } else {
+        auto rewritten = replace_all_with_char<char16_t>(candidate.value, best_sub, replace_char);
+        if (rewritten.size() < 2) {
+          continue;
+        }
+        auto const h = RollingHash::hash(rewritten);
+        if (seen.try_insert(rewritten, h, next_candidates, next_candidates.size())) {
+          auto const encoded_length = encoded_uri_length(rewritten);
+          next_candidates.push_back({std::move(rewritten), 0, encoded_length});
+        }
+      }
+    }
+    std::swap(candidates, next_candidates);
+    count_candidates(string, candidates);
+  }
+  std::ranges::reverse(split_string);
+  return {std::move(string), std::move(split_string)};
 }
 
 } // namespace yase_json::detail
