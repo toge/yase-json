@@ -456,9 +456,7 @@ inline auto append_glaze_json_string(std::string& output, std::string_view const
 /// @brief ストリーミング復元用のキャッシュ済みオブジェクトスキーマ
 struct StreamDecodedSchema {
   std::vector<std::string> json_key_prefixes{};
-  std::vector<size_t> emit_order{};
   std::vector<uint8_t> is_duplicate{};
-  bool is_identity_order = true;
   size_t extra_nodes = 0;
   size_t extra_bytes = 0;
 };
@@ -480,9 +478,9 @@ inline auto append_double_stream(double const value, std::string& scratch, std::
   if (output == nullptr) {
     return;
   }
-  auto const normalized = value == 0.0 ? 0.0 : value;
+  auto const node = make_node(value == 0.0 ? 0.0 : value);
   scratch.clear();
-  (void)glz::write_json(normalized, scratch);
+  (void)glz::write_json(node, scratch);
   output->append(scratch.data(), scratch.size());
 }
 
@@ -744,25 +742,7 @@ inline auto decode_schema_stream(StreamDecompressContext& ctx, std::string_view 
         pos = next + 1;
       }
 
-      auto already_sorted = unique_entries.size() == key_count;
-      if (already_sorted) {
-        for (size_t i = 1; i < unique_entries.size(); ++i) {
-          if (!(unique_entries[i - 1].first < unique_entries[i].first)) {
-            already_sorted = false;
-            break;
-          }
-        }
-      }
-      schema.is_identity_order = already_sorted;
-      if (!already_sorted) {
-        std::sort(unique_entries.begin(), unique_entries.end(),
-                  [](auto const& lhs, auto const& rhs) { return lhs.first < rhs.first; });
-        schema.emit_order.reserve(unique_entries.size());
-        for (auto const& [k, idx] : unique_entries) {
-          (void)k;
-          schema.emit_order.push_back(idx);
-        }
-      }
+
     }
   } else {
     if (encoded.size() > 1 && encoded[1] == '|') {
@@ -786,7 +766,6 @@ inline auto decode_schema_stream(StreamDecompressContext& ctx, std::string_view 
     append_glaze_json_string(prefix, *single, ctx.scratch);
     prefix.push_back(':');
     schema.json_key_prefixes.push_back(std::move(prefix));
-    schema.is_identity_order = true;
   }
 
   schema.extra_nodes = ctx.node_count - start_nodes;
@@ -878,65 +857,40 @@ inline auto decode_object_stream(StreamDecompressContext& ctx, std::string_view 
     return {};
   }
 
-  auto const is_identity = ctx.schemas[schema_idx].is_identity_order;
-  if (is_identity || output == nullptr) {
-    if (output != nullptr) {
-      output->push_back('{');
-    }
-    auto pos = schema_end + 1;
-    for (size_t i = 0; i < key_count; ++i) {
-      auto const next = encoded.find('|', pos);
-      auto const val_key =
-        next == std::string_view::npos ? encoded.substr(pos) : encoded.substr(pos, next - pos);
-      if (output != nullptr) {
-        if (i != 0) {
-          output->push_back(',');
-        }
-        auto const& prefix = ctx.schemas[schema_idx].json_key_prefixes[i];
-        output->append(prefix.data(), prefix.size());
-      }
-      auto res = decode_stream(ctx, val_key, depth + 1, false, output);
-      if (!res) {
-        return res;
-      }
-      if (next != std::string_view::npos) {
-        pos = next + 1;
-      }
-    }
-    if (output != nullptr) {
-      output->push_back('}');
-    }
-    return {};
+  if (output != nullptr) {
+    output->push_back('{');
   }
-
-  auto decoded_values = std::vector<std::string>(key_count);
+  auto emitted_any = false;
   auto pos = schema_end + 1;
   for (size_t i = 0; i < key_count; ++i) {
     auto const next = encoded.find('|', pos);
     auto const val_key =
       next == std::string_view::npos ? encoded.substr(pos) : encoded.substr(pos, next - pos);
-    auto* target = ctx.schemas[schema_idx].is_duplicate[i] != 0 ? nullptr : &decoded_values[i];
-    auto res = decode_stream(ctx, val_key, depth + 1, false, target);
-    if (!res) {
-      return res;
+    auto const is_dup = ctx.schemas[schema_idx].is_duplicate[i] != 0;
+    if (!is_dup && output != nullptr) {
+      if (emitted_any) {
+        output->push_back(',');
+      }
+      auto const& prefix = ctx.schemas[schema_idx].json_key_prefixes[i];
+      output->append(prefix.data(), prefix.size());
+      auto res = decode_stream(ctx, val_key, depth + 1, false, output);
+      if (!res) {
+        return res;
+      }
+      emitted_any = true;
+    } else {
+      auto res = decode_stream(ctx, val_key, depth + 1, false, nullptr);
+      if (!res) {
+        return res;
+      }
     }
     if (next != std::string_view::npos) {
       pos = next + 1;
     }
   }
-
-  output->push_back('{');
-  auto const& emit_order = ctx.schemas[schema_idx].emit_order;
-  auto const& prefixes = ctx.schemas[schema_idx].json_key_prefixes;
-  for (size_t i = 0; i < emit_order.size(); ++i) {
-    if (i != 0) {
-      output->push_back(',');
-    }
-    auto const orig_idx = emit_order[i];
-    output->append(prefixes[orig_idx].data(), prefixes[orig_idx].size());
-    output->append(decoded_values[orig_idx].data(), decoded_values[orig_idx].size());
+  if (output != nullptr) {
+    output->push_back('}');
   }
-  output->push_back('}');
   return {};
 }
 
@@ -1032,7 +986,8 @@ namespace yase_json {
 [[nodiscard]] inline auto try_decompress(std::string_view compressed_json_str) -> Result<std::string> {
   using CompressedPayload = std::tuple<std::vector<std::string>, std::string>;
   auto payload = CompressedPayload{};
-  if (auto const fast_ec = glz::read_json(payload, compressed_json_str); !fast_ec) {
+  if (auto const fast_ec = glz::read_json(payload, compressed_json_str);
+      !fast_ec && !std::get<1>(payload).empty()) {
     auto const& values = std::get<0>(payload);
     auto const& root_key = std::get<1>(payload);
     auto ctx = detail::StreamDecompressContext{
