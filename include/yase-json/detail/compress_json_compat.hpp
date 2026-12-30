@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -22,6 +23,8 @@
 namespace yase_json::detail {
 
 using json_generic = glz::generic_u64;
+
+inline constexpr auto kMaxSafeDoubleInteger = 9007199254740991.0;
 
 struct string_hash {
   using is_transparent = void;
@@ -61,6 +64,47 @@ inline auto parse_number(std::string_view number) -> result<double> {
   return validate_finite_number(value, number);
 }
 
+/// @brief 安全整数範囲の非負整数を直接 "n|[-]<base62>" 形式へフォーマットする
+inline auto format_safe_integer_encoded(uint64_t value, bool const negative, char* buf) noexcept -> size_t {
+  auto pos = size_t{0};
+  buf[pos++] = 'n';
+  buf[pos++] = '|';
+  if (negative && value != 0) {
+    buf[pos++] = '-';
+  }
+  if (value == 0) {
+    buf[pos++] = '0';
+    return pos;
+  }
+  auto const digits_start = pos;
+  while (value > 0) {
+    buf[pos++] = BASE62_CHARS[value % 62];
+    value /= 62;
+  }
+  for (size_t i = 0, n = pos - digits_start; i < n / 2; ++i) {
+    std::swap(buf[digits_start + i], buf[pos - 1 - i]);
+  }
+  return pos;
+}
+
+/// @brief 文字列が "x|" 形式の予約接頭辞エスケープを要するか判定する
+inline constexpr auto needs_string_prefix_escape(std::string_view const value) noexcept -> bool {
+  if (value.size() > 1 && value[1] == '|') {
+    switch (value.front()) {
+      case 'a':
+      case 'b':
+      case 'n':
+      case 'N':
+      case 'o':
+      case 's':
+        return true;
+      default:
+        break;
+    }
+  }
+  return false;
+}
+
 inline auto number_to_json_string(double const value) -> result<std::string> {
   if (value == 0.0) {
     return std::string{"0"};
@@ -80,8 +124,29 @@ inline auto number_to_json_string(double const value) -> result<std::string> {
 }
 
 inline auto num_to_s(double const value) -> result<std::string> {
+  if (value == 0.0) {
+    return std::string{"0"};
+  }
+  if (value >= -kMaxSafeDoubleInteger && value <= kMaxSafeDoubleInteger) {
+    auto const negative = value < 0.0;
+    auto const abs_val = negative ? -value : value;
+    auto const int_val = static_cast<uint64_t>(abs_val);
+    if (static_cast<double>(int_val) == abs_val) {
+      auto buf = std::array<char, 24>{};
+      auto const len = format_safe_integer_encoded(int_val, negative, buf.data());
+      return std::string{buf.data() + 2, len - 2};
+    }
+  }
   if (value < 0) {
-    return num_to_s(-value).transform([](std::string const& s) { return "-" + s; });
+    auto positive = num_to_s(-value);
+    if (!positive) {
+      return positive;
+    }
+    auto out = std::string{};
+    out.reserve(positive->size() + 1);
+    out.push_back('-');
+    out += *positive;
+    return out;
   }
 
   auto number_result = number_to_json_string(value);
@@ -105,7 +170,9 @@ inline auto num_to_s(double const value) -> result<std::string> {
   auto b = remainder.substr(0, exp);
   auto c = exp == std::string_view::npos ? std::string_view{} : remainder.substr(exp + 1);
 
-  auto encoded = int_str_to_s(a) + "." + int_str_to_s(reverse_string(b));
+  auto encoded = int_str_to_s(a);
+  encoded.push_back('.');
+  encoded += int_str_to_s(reverse_string(b));
   if (!c.empty()) {
     encoded.push_back('.');
     if (c.front() == '-') {
@@ -315,22 +382,21 @@ inline auto prepare_json(std::string_view const json) -> result<PreparedJson> {
   auto prepared = PreparedJson{};
   auto out = std::string{};
   auto copy_from = size_t{0};
-  auto in_string = false;
-  auto escaped = false;
-  for (size_t i = 0; i < json.size(); ++i) {
+  auto const size = json.size();
+  for (size_t i = 0; i < size; ++i) {
     auto const ch = json[i];
-    if (in_string) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch == '\\') {
-        escaped = true;
-      } else if (ch == '"') {
-        in_string = false;
-      }
-      continue;
-    }
     if (ch == '"') {
-      in_string = true;
+      ++i;
+      while (i < size) {
+        auto const sc = json[i];
+        if (sc == '"') {
+          break;
+        }
+        if (sc == '\\') {
+          ++i;
+        }
+        ++i;
+      }
       continue;
     }
     if (ch != '-' && (ch < '0' || ch > '9')) {
@@ -341,7 +407,7 @@ inline auto prepare_json(std::string_view const json) -> result<PreparedJson> {
     auto has_dot = false;
     auto has_exp = false;
     auto digit_count = size_t{0};
-    while (j < json.size()) {
+    while (j < size) {
       auto const c = json[j];
       if (c >= '0' && c <= '9') {
         ++digit_count;
@@ -362,11 +428,11 @@ inline auto prepare_json(std::string_view const json) -> result<PreparedJson> {
           return err("Unable to encode wide integer safely");
         }
         prepared.marker_prefix.assign(choice.length, static_cast<char>(choice.code));
-        out.reserve(json.size() + 32);
+        out.reserve(size + 32);
       }
       constexpr auto hex = std::string_view{"0123456789abcdef"};
       auto const code = static_cast<unsigned char>(prepared.marker_prefix.front());
-      out.append(json.substr(copy_from, i - copy_from));
+      out.append(json.data() + copy_from, i - copy_from);
       out.push_back('"');
       for (size_t n = 0; n < prepared.marker_prefix.size(); ++n) {
         out += "\\u00";
@@ -380,7 +446,7 @@ inline auto prepare_json(std::string_view const json) -> result<PreparedJson> {
     i = j - 1;
   }
   if (!prepared.marker_prefix.empty()) {
-    out.append(json.substr(copy_from));
+    out.append(json.data() + copy_from, size - copy_from);
     prepared.buffer = std::move(out);
     prepared.rewritten = true;
   }
@@ -515,7 +581,28 @@ inline auto encode_number(double const value) -> result<std::string> {
   if (!std::isfinite(value)) {
     return err("Non-finite numbers are not supported in JSON");
   }
-  return num_to_s(value).transform([](std::string const& s) { return "n|" + s; });
+  if (value == 0.0) {
+    return std::string{"n|0"};
+  }
+  if (value >= -kMaxSafeDoubleInteger && value <= kMaxSafeDoubleInteger) {
+    auto const negative = value < 0.0;
+    auto const abs_val = negative ? -value : value;
+    auto const int_val = static_cast<uint64_t>(abs_val);
+    if (static_cast<double>(int_val) == abs_val) {
+      auto buf = std::array<char, 24>{};
+      auto const len = format_safe_integer_encoded(int_val, negative, buf.data());
+      return std::string{buf.data(), len};
+    }
+  }
+  auto encoded = num_to_s(value);
+  if (!encoded) {
+    return encoded;
+  }
+  auto out = std::string{};
+  out.reserve(encoded->size() + 2);
+  out += "n|";
+  out += *encoded;
+  return out;
 }
 
 struct CompressionMemory {
@@ -525,112 +612,243 @@ struct CompressionMemory {
   std::unordered_map<std::string, std::string,
                      string_hash, std::equal_to<>> schema_cache{};
   std::string marker_prefix{};
+  std::string schema_sig_scratch{};
+  std::string string_escape_scratch{};
 
-  auto get_value_key(std::string value) -> std::string {
+  /// @brief 入力サイズに応じたテーブル初期容量を予約する
+  auto reserve_for_input(size_t const input_bytes) -> void {
+    auto const estimated_values = std::min<size_t>(input_bytes / 16 + 16, 65536);
+    values.reserve(estimated_values);
+    value_cache.reserve(estimated_values);
+  }
+
+  /// @brief 文字列ビューで値キャッシュを検索し、未登録時のみ所有文字列を確保する
+  auto get_value_key_view(std::string_view const value) -> std::string_view {
+    if (auto const it = value_cache.find(value); it != value_cache.end()) {
+      return it->second;
+    }
+
+    auto key = to_base62(values.size());
+    values.emplace_back(value.data(), value.size());
+    auto [it, inserted] = value_cache.emplace(values.back(), std::move(key));
+    (void)inserted;
+    return it->second;
+  }
+
+  /// @brief 所有済み文字列で値キャッシュを検索し、未登録時はムーブ登録する
+  auto get_value_key_owned(std::string&& value) -> std::string_view {
     if (auto const it = value_cache.find(std::string_view{value}); it != value_cache.end()) {
       return it->second;
     }
 
-    auto const key = to_base62(values.size());
+    auto key = to_base62(values.size());
     values.emplace_back(std::move(value));
-    value_cache.emplace(values.back(), key);
-    return key;
+    auto [it, inserted] = value_cache.emplace(values.back(), std::move(key));
+    (void)inserted;
+    return it->second;
   }
 
-  auto get_schema(std::vector<std::string> const& keys) -> std::string {
-    auto signature = make_schema_signature(keys);
+  auto get_value_key(std::string value) -> std::string {
+    return std::string{get_value_key_owned(std::move(value))};
+  }
 
-    if (auto const it = schema_cache.find(std::string_view{signature}); it != schema_cache.end()) {
+  /// @brief 予約接頭辞が必要な場合のみスクラッチへ "s|" を付与してビューを返す
+  auto encode_string_view(std::string_view const value) -> std::string_view {
+    if (!needs_string_prefix_escape(value)) {
+      return value;
+    }
+    string_escape_scratch.clear();
+    string_escape_scratch.reserve(value.size() + 2);
+    string_escape_scratch += "s|";
+    string_escape_scratch.append(value.data(), value.size());
+    return string_escape_scratch;
+  }
+
+  /// @brief オブジェクトから直接スキーマキーを解決する（ヒット時はアロケーション 0）
+  auto get_schema_view(glz::generic::object_t const& object) -> std::string_view {
+    schema_sig_scratch.clear();
+    for (auto const& [key, ignored] : object) {
+      std::ignore = ignored;
+      append_uint_decimal(schema_sig_scratch, key.size());
+      schema_sig_scratch.push_back(':');
+      schema_sig_scratch.append(key.data(), key.size());
+    }
+
+    if (auto const it = schema_cache.find(std::string_view{schema_sig_scratch}); it != schema_cache.end()) {
       return it->second;
     }
 
-    auto encoded = std::string{"a"};
-    for (auto const& key : keys) {
+    auto signature = schema_sig_scratch;
+    auto encoded = std::string{};
+    encoded.reserve(object.size() * 4 + 2);
+    encoded.push_back('a');
+    for (auto const& [key, ignored] : object) {
+      std::ignore = ignored;
       encoded.push_back('|');
-      encoded += get_value_key(encode_string(key));
+      auto const key_ref = get_value_key_view(encode_string_view(key));
+      encoded.append(key_ref.data(), key_ref.size());
     }
-    if (encoded == "a") {
-      encoded = "a|";
+    if (encoded.size() == 1) {
+      encoded.push_back('|');
     }
 
-    auto const schema_key = get_value_key(std::move(encoded));
+    auto const schema_key = std::string{get_value_key_owned(std::move(encoded))};
+    auto [it, inserted] = schema_cache.emplace(std::move(signature), schema_key);
+    (void)inserted;
+    return it->second;
+  }
+
+  auto get_schema(std::vector<std::string> const& keys) -> std::string {
+    schema_sig_scratch.clear();
+    for (auto const& key : keys) {
+      append_uint_decimal(schema_sig_scratch, key.size());
+      schema_sig_scratch.push_back(':');
+      schema_sig_scratch.append(key.data(), key.size());
+    }
+
+    if (auto const it = schema_cache.find(std::string_view{schema_sig_scratch}); it != schema_cache.end()) {
+      return it->second;
+    }
+
+    auto signature = schema_sig_scratch;
+    auto encoded = std::string{};
+    encoded.reserve(keys.size() * 4 + 2);
+    encoded.push_back('a');
+    for (auto const& key : keys) {
+      encoded.push_back('|');
+      auto const key_ref = get_value_key_view(encode_string_view(key));
+      encoded.append(key_ref.data(), key_ref.size());
+    }
+    if (encoded.size() == 1) {
+      encoded.push_back('|');
+    }
+
+    auto const schema_key = std::string{get_value_key_owned(std::move(encoded))};
     schema_cache.emplace(std::move(signature), schema_key);
     return schema_key;
   }
 
-  auto add_value(glz::generic const& value, bool const array_element = false, size_t const depth = 0) -> result<std::string> {
+  /// @brief 値を圧縮してキー文字列を out へ直接追記する
+  auto add_value_into(glz::generic const& value, std::string& out, bool const array_element = false,
+                      size_t const depth = 0) -> result<void> {
     if (depth >= kMaxDepth) {
       return err("Compression depth limit exceeded");
     }
     if (value.is_null()) {
-      return array_element ? std::string{"_"} : std::string{};
+      if (array_element) {
+        out.push_back('_');
+      }
+      return {};
     }
 
     if (value.is_object()) {
       auto const& object = value.get<glz::generic::object_t>();
       if (object.empty()) {
-        return get_value_key("o|");
+        auto const key = get_value_key_view("o|");
+        out.append(key.data(), key.size());
+        return {};
       }
 
-      auto keys = std::vector<std::string>{};
-      keys.reserve(object.size());
-      for (auto const& [key, ignored] : object) {
-        std::ignore = ignored;
-        keys.emplace_back(key);
-      }
-
-      auto encoded = std::string{"o|"};
-      encoded += get_schema(keys);
+      auto encoded = std::string{};
+      encoded.reserve(object.size() * 4 + 8);
+      encoded += "o|";
+      auto const schema_key = get_schema_view(object);
+      encoded.append(schema_key.data(), schema_key.size());
       for (auto const& [key, child] : object) {
         std::ignore = key;
-        auto child_key = add_value(child, false, depth + 1);
-        if (!child_key) {
-          return child_key;
-        }
         encoded.push_back('|');
-        encoded += std::move(*child_key);
+        auto res = add_value_into(child, encoded, false, depth + 1);
+        if (!res) {
+          return res;
+        }
       }
-      return get_value_key(std::move(encoded));
+      auto const obj_key = get_value_key_owned(std::move(encoded));
+      out.append(obj_key.data(), obj_key.size());
+      return {};
     }
 
     if (value.is_array()) {
-      auto encoded = std::string{"a"};
-      for (auto const& child : value.get<glz::generic::array_t>()) {
+      auto const& arr = value.get<glz::generic::array_t>();
+      if (arr.empty()) {
+        auto const key = get_value_key_view("a|");
+        out.append(key.data(), key.size());
+        return {};
+      }
+      auto encoded = std::string{};
+      encoded.reserve(arr.size() * 4 + 2);
+      encoded.push_back('a');
+      for (auto const& child : arr) {
         encoded.push_back('|');
-        auto child_key = add_value(child, true, depth + 1);
-        if (!child_key) {
-          return child_key;
+        auto res = add_value_into(child, encoded, true, depth + 1);
+        if (!res) {
+          return res;
         }
-        encoded += std::move(*child_key);
       }
-      if (encoded == "a") {
-        encoded = "a|";
-      }
-      return get_value_key(std::move(encoded));
+      auto const arr_key = get_value_key_owned(std::move(encoded));
+      out.append(arr_key.data(), arr_key.size());
+      return {};
     }
 
     if (value.is_boolean()) {
-      return get_value_key(value.get<bool>() ? "b|T" : "b|F");
+      auto const key = get_value_key_view(value.get<bool>() ? "b|T" : "b|F");
+      out.append(key.data(), key.size());
+      return {};
     }
 
     if (value.is_number()) {
-      auto encoded_number = encode_number(value.get<double>());
-      if (!encoded_number) {
-        return encoded_number;
+      auto const num = value.get<double>();
+      if (!std::isfinite(num)) {
+        return err("Non-finite numbers are not supported in JSON");
       }
-      return get_value_key(std::move(*encoded_number));
+      if (num == 0.0) {
+        auto const key = get_value_key_view("n|0");
+        out.append(key.data(), key.size());
+        return {};
+      }
+      if (num >= -kMaxSafeDoubleInteger && num <= kMaxSafeDoubleInteger) {
+        auto const negative = num < 0.0;
+        auto const abs_val = negative ? -num : num;
+        auto const int_val = static_cast<uint64_t>(abs_val);
+        if (static_cast<double>(int_val) == abs_val) {
+          auto buf = std::array<char, 24>{};
+          auto const len = format_safe_integer_encoded(int_val, negative, buf.data());
+          auto const key = get_value_key_view(std::string_view{buf.data(), len});
+          out.append(key.data(), key.size());
+          return {};
+        }
+      }
+      auto encoded_number = encode_number(num);
+      if (!encoded_number) {
+        return std::unexpected(std::move(encoded_number).error());
+      }
+      auto const key = get_value_key_owned(std::move(*encoded_number));
+      out.append(key.data(), key.size());
+      return {};
     }
 
     if (value.is_string()) {
       auto const& string_value = value.get<std::string>();
       if (!marker_prefix.empty() && string_value.size() > marker_prefix.size() &&
           string_value.compare(0, marker_prefix.size(), marker_prefix) == 0) {
-        return get_value_key(string_value.substr(marker_prefix.size()));
+        auto const key = get_value_key_view(std::string_view{string_value}.substr(marker_prefix.size()));
+        out.append(key.data(), key.size());
+        return {};
       }
-      return get_value_key(encode_string(string_value));
+      auto const key = get_value_key_view(encode_string_view(string_value));
+      out.append(key.data(), key.size());
+      return {};
     }
 
     return err("Unsupported JSON value");
+  }
+
+  auto add_value(glz::generic const& value, bool const array_element = false, size_t const depth = 0) -> result<std::string> {
+    auto out = std::string{};
+    auto res = add_value_into(value, out, array_element, depth);
+    if (!res) {
+      return std::unexpected(std::move(res).error());
+    }
+    return out;
   }
 };
 
