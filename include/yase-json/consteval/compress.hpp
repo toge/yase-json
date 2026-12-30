@@ -53,6 +53,22 @@ constexpr auto find_char(std::string_view const sv, char const ch, size_t const 
   return std::string_view::npos;
 }
 
+/// @brief 文字列ビューの部分区間を安全に追記する（NTTP ポインタ上の constexpr append 互換用）
+constexpr auto append_span(std::string& output, std::string_view const sv, size_t const offset,
+                           size_t const len) -> void {
+  if (len == 0) {
+    return;
+  }
+  if consteval {
+    output.reserve(output.size() + len);
+    for (size_t i = 0; i < len; ++i) {
+      output.push_back(sv[offset + i]);
+    }
+  } else {
+    output.append(sv.data() + offset, len);
+  }
+}
+
 /// @brief 文字列の FNV-1a 64-bit ハッシュを計算する
 constexpr auto fnv1a_hash(std::string_view const key) noexcept -> uint64_t {
   auto value = uint64_t{14695981039346656037ull};
@@ -389,13 +405,13 @@ struct JsonParser {
           return string_from_view(input.substr(chunk_start, chunk_len));
         }
         if (chunk_len > 0) {
-          output.append(input.data() + chunk_start, chunk_len);
+          append_span(output, input, chunk_start, chunk_len);
         }
         return output;
       }
       if (c == '\\') {
         if (pos > chunk_start) {
-          output.append(input.data() + chunk_start, pos - chunk_start);
+          append_span(output, input, chunk_start, pos - chunk_start);
         }
         ++pos;
         if (pos >= input.size()) {
@@ -649,7 +665,7 @@ constexpr auto append_json_string(std::string& output, std::string_view const va
       continue;
     }
     if (i > chunk_start) {
-      output.append(value.data() + chunk_start, i - chunk_start);
+      append_span(output, value, chunk_start, i - chunk_start);
     }
     switch (c) {
       case '"': output += "\\\""; break;
@@ -668,7 +684,7 @@ constexpr auto append_json_string(std::string& output, std::string_view const va
     chunk_start = i + 1;
   }
   if (value.size() > chunk_start) {
-    output.append(value.data() + chunk_start, value.size() - chunk_start);
+    append_span(output, value, chunk_start, value.size() - chunk_start);
   }
   output.push_back('"');
 }
