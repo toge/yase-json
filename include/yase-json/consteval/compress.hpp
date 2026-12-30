@@ -43,6 +43,16 @@ inline constexpr auto kLinearKeyLimit = size_t{16};
   std::abort();
 }
 
+/// @brief 文字列ビュー内の文字位置を線形探索する（NTTP 配列上の constexpr find 互換用）
+constexpr auto find_char(std::string_view const sv, char const ch, size_t const start = 0) noexcept -> size_t {
+  for (size_t i = start; i < sv.size(); ++i) {
+    if (sv[i] == ch) {
+      return i;
+    }
+  }
+  return std::string_view::npos;
+}
+
 /// @brief 文字列の FNV-1a 64-bit ハッシュを計算する
 constexpr auto fnv1a_hash(std::string_view const key) noexcept -> uint64_t {
   auto value = uint64_t{14695981039346656037ull};
@@ -284,7 +294,7 @@ constexpr auto validate_double_range(std::string_view const number) noexcept -> 
     }
   }
 
-  auto const dot = mantissa.find('.');
+  auto const dot = find_char(mantissa, '.');
   auto const integer = dot == std::string_view::npos ? mantissa : mantissa.substr(0, dot);
   auto const fraction = dot == std::string_view::npos ? std::string_view{} : mantissa.substr(dot + 1);
 
@@ -859,14 +869,14 @@ constexpr auto encode_number_lexeme(std::string_view const lexeme, bool const al
     remaining.remove_prefix(1);
   }
 
-  auto exp_pos = remaining.find('e');
+  auto exp_pos = find_char(remaining, 'e');
   if (exp_pos == std::string_view::npos) {
-    exp_pos = remaining.find('E');
+    exp_pos = find_char(remaining, 'E');
   }
   auto const mantissa = exp_pos == std::string_view::npos ? remaining : remaining.substr(0, exp_pos);
   auto const exp = exp_pos == std::string_view::npos ? std::string_view{} : remaining.substr(exp_pos + 1);
 
-  auto const dot_pos = mantissa.find('.');
+  auto const dot_pos = find_char(mantissa, '.');
   auto const integer = dot_pos == std::string_view::npos ? mantissa : mantissa.substr(0, dot_pos);
   auto frac = dot_pos == std::string_view::npos ? std::string_view{} : mantissa.substr(dot_pos + 1);
   if (frac.empty() && !exp.empty()) {
@@ -1037,7 +1047,7 @@ constexpr auto decode_compressed_number_into(std::string_view const encoded, std
     consteval_compress_fail("yase-json: ct::decompress: invalid number");
   }
 
-  auto const first_dot = remaining.find('.');
+  auto const first_dot = find_char(remaining, '.');
   auto number = std::string{};
   if (negative) {
     number.push_back('-');
@@ -1054,7 +1064,7 @@ constexpr auto decode_compressed_number_into(std::string_view const encoded, std
       consteval_compress_fail("yase-json: ct::decompress: invalid number");
     }
     auto const remainder = remaining.substr(first_dot + 1);
-    auto const second_dot = remainder.find('.');
+    auto const second_dot = find_char(remainder, '.');
     auto fraction = s_to_int_str(remainder.substr(0, second_dot));
     if (!fraction) {
       consteval_compress_fail("yase-json: ct::decompress: invalid number");
@@ -1142,7 +1152,7 @@ constexpr auto decode_array(DecompressContext& ctx, std::string_view const encod
   auto pos = size_t{2};
   auto first = true;
   while (pos <= encoded.size()) {
-    auto const next = encoded.find('|', pos);
+    auto const next = find_char(encoded, '|', pos);
     auto const token = next == std::string_view::npos ? encoded.substr(pos) : encoded.substr(pos, next - pos);
     if (!first && output != nullptr) {
       output->push_back(',');
@@ -1246,7 +1256,7 @@ constexpr auto decode_schema(DecompressContext& ctx, std::string_view const key)
 
       auto pos = size_t{2};
       while (pos <= encoded.size()) {
-        auto const next = encoded.find('|', pos);
+        auto const next = find_char(encoded, '|', pos);
         auto const part =
           next == std::string_view::npos ? encoded.substr(pos) : encoded.substr(pos, next - pos);
         auto const decoded_key = decode_schema_key(ctx.source, part, ctx.values_index, ctx.byte_count);
@@ -1318,7 +1328,7 @@ constexpr auto decode_object(DecompressContext& ctx, std::string_view const enco
     consteval_compress_fail("yase-json: ct::decompress: malformed object encoding");
   }
 
-  auto const schema_end = encoded.find('|', 2);
+  auto const schema_end = find_char(encoded, '|', 2);
   auto const schema_key =
     schema_end == std::string_view::npos ? encoded.substr(2) : encoded.substr(2, schema_end - 2);
   auto const schema_idx = decode_schema(ctx, schema_key);
@@ -1336,7 +1346,7 @@ constexpr auto decode_object(DecompressContext& ctx, std::string_view const enco
   if (key_count > 0) {
     auto pos = schema_end + 1;
     for (size_t i = 0; i < key_count; ++i) {
-      auto const next = encoded.find('|', pos);
+      auto const next = find_char(encoded, '|', pos);
       auto const val_key =
         next == std::string_view::npos ? encoded.substr(pos) : encoded.substr(pos, next - pos);
       auto const is_dup = ctx.schemas[schema_idx].is_duplicate[i] != 0;
