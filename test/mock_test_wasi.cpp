@@ -10,6 +10,7 @@
 #include "yase-json/crush.hpp"
 #include "yase-json/decompress.hpp"
 
+/// @brief WASI 向けに基本機能と例外なし動作を検証する
 auto main() -> int {
   constexpr std::string_view json = R"({"a":1,"b":[2,3]})";
   int failures = 0;

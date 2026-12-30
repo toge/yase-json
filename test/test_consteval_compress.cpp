@@ -19,13 +19,19 @@
 
 namespace {
 
+/// @brief FixedString 互換のテスト用固定長文字列
 template <size_t N>
 struct MockFixedString {
   std::array<char, N> buffer{};
   size_t length = 0;
 
+  /// @brief ゼロ初期化された空の固定長文字列を生成する
   constexpr MockFixedString() noexcept = default;
 
+  /**
+   * @brief 文字列リテラルから固定長文字列を構築する
+   * @param s 終端 '\0' を含む文字列リテラル
+   */
   constexpr MockFixedString(char const (&s)[N]) noexcept {
     for (size_t i = 0; i < N - 1; ++i) {
       buffer[i] = s[i];
@@ -34,28 +40,39 @@ struct MockFixedString {
     length = N - 1;
   }
 
+  /// @brief 保持している文字列のビューを返す
   [[nodiscard]] constexpr auto sv() const noexcept -> std::string_view {
     return {buffer.data(), length};
   }
 };
 
+/// @brief buffer が char 配列のテスト用型
 struct CharArrayBuffer {
   char buffer[8]{};
+  /// @brief 空の文字列ビューを返す
   [[nodiscard]] constexpr auto sv() const noexcept -> std::string_view { return {}; }
 };
+/// @brief buffer が std::string のテスト用型
 struct StringBuffer {
   std::string buffer;
+  /// @brief 空の文字列ビューを返す
   [[nodiscard]] constexpr auto sv() const noexcept -> std::string_view { return {}; }
 };
+/// @brief buffer が int 配列のテスト用型
 struct IntArrayBuffer {
   std::array<int, 2> buffer{};
+  /// @brief 空の文字列ビューを返す
   [[nodiscard]] constexpr auto sv() const noexcept -> std::string_view { return {}; }
 };
+/// @brief buffer が std::pair のテスト用型
 struct PairBuffer {
   std::pair<char const*, size_t> buffer{};
+  /// @brief 空の文字列ビューを返す
   [[nodiscard]] constexpr auto sv() const noexcept -> std::string_view { return {}; }
 };
+/// @brief buffer を持たないテスト用型
 struct NoBufferType {
+  /// @brief 空の文字列ビューを返す
   [[nodiscard]] constexpr auto sv() const noexcept -> std::string_view { return {}; }
 };
 
@@ -67,6 +84,11 @@ static_assert(!std::is_constructible_v<yase_json::FixedString<8>, IntArrayBuffer
 static_assert(!std::is_constructible_v<yase_json::FixedString<8>, PairBuffer>);
 static_assert(!std::is_constructible_v<yase_json::FixedString<8>, NoBufferType>);
 
+/**
+ * @brief 2 つの JSON 文字列が意味的に等しいか検証する
+ * @param a 比較する JSON 文字列
+ * @param b 比較する JSON 文字列
+ */
 auto json_equal(std::string_view const a, std::string_view const b) -> void {
   glz::generic parsed_a;
   glz::generic parsed_b;
@@ -79,6 +101,10 @@ auto json_equal(std::string_view const a, std::string_view const b) -> void {
   REQUIRE(out_a == out_b);
 }
 
+/**
+ * @brief consteval 圧縮と展開の往復が元の JSON と一致するか検証する
+ * @tparam Input 検証対象の JSON 文字列
+ */
 template <yase_json::FixedString Input>
 auto check_ct_roundtrip() {
   constexpr auto compressed = yase_json::ct::compress<Input>();
@@ -90,6 +116,11 @@ auto check_ct_roundtrip() {
   json_equal(Input.sv(), ct_decompressed.sv());
 }
 
+/**
+ * @brief consteval 展開結果と実行時圧縮結果の一致を検証する
+ * @tparam Compressed 検証対象の圧縮文字列
+ * @tparam Expected 展開後に期待する JSON 文字列
+ */
 template <yase_json::FixedString Compressed, yase_json::FixedString Expected>
 auto check_ct_decompress_runtime_output() {
   auto const runtime_compressed = yase_json::try_compress(Expected.sv());

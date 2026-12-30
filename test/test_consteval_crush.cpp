@@ -12,6 +12,11 @@
 
 namespace {
 
+/**
+ * @brief consteval crush と実行時 crush の出力一致を検証する
+ * @tparam Input 検証対象の JSON 文字列
+ * @return consteval による crush 結果
+ */
 template <yase_json::FixedString Input>
 auto check_crush_parity() {
   constexpr auto crushed = yase_json::ct::crush<Input>();
@@ -21,6 +26,11 @@ auto check_crush_parity() {
   return crushed;
 }
 
+/**
+ * @brief consteval crush と uncrush の往復が元の JSON と一致するか検証する
+ * @tparam Input 検証対象の JSON 文字列
+ * @return consteval による crush 結果
+ */
 template <yase_json::FixedString Input>
 auto check_roundtrip() {
   constexpr auto crushed = yase_json::ct::crush<Input>();

@@ -5,6 +5,10 @@
 #include "yase-json/decompress.hpp"
 #include "yase-json/crush.hpp"
 
+/**
+ * @brief 圧縮・展開・crush・uncrush の利用例を実行する
+ * @return すべて成功した場合は 0、失敗した場合は 1
+ */
 int main() {
   std::string json_str = R"(
 {

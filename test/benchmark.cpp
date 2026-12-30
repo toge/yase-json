@@ -19,6 +19,7 @@ namespace {
 
 using Clock = std::chrono::high_resolution_clock;
 
+/// @brief 通常圧縮ベンチマークの計測結果
 struct BenchResult {
   std::string label;
   size_t original_size{};
@@ -28,6 +29,7 @@ struct BenchResult {
   size_t iterations{};
 };
 
+/// @brief 高速版ベンチマークの計測結果
 struct FastBenchResult {
   std::string label;
   size_t original_size{};
@@ -37,6 +39,7 @@ struct FastBenchResult {
   size_t iterations{};
 };
 
+/// @brief 小さな JSON サンプルを生成する
 auto make_small_json() -> std::string {
   return R"({
     "id": 42,
@@ -64,6 +67,7 @@ auto make_small_json() -> std::string {
   })";
 }
 
+/// @brief 中規模の JSON サンプルを生成する
 auto make_medium_json() -> std::string {
   auto json = std::string{};
   json += R"([)";
@@ -90,6 +94,7 @@ auto make_medium_json() -> std::string {
   return json;
 }
 
+/// @brief 大規模の JSON サンプルを生成する
 auto make_large_json() -> std::string {
   auto json = std::string{};
   json += R"({"records":[)";
@@ -152,6 +157,12 @@ auto make_crush_payload(int const item_count, int const offset) -> std::string {
   return json;
 }
 
+/**
+ * @brief 2 つの JSON が意味的に等しいか検証する
+ * @param original 元の JSON
+ * @param decompressed 比較対象の JSON
+ * @return 等しければ true
+ */
 auto roundtrip_verify(std::string_view original, std::string_view decompressed) -> bool {
   glz::generic orig_parsed, dec_parsed;
   if (glz::read_json(orig_parsed, original)) {
@@ -170,6 +181,13 @@ auto roundtrip_verify(std::string_view original, std::string_view decompressed) 
   return orig_out == dec_out;
 }
 
+/**
+ * @brief 通常の圧縮・展開ベンチマークを実行する
+ * @param label 結果に表示する識別名
+ * @param json 対象の JSON
+ * @param iterations 計測回数
+ * @return 計測結果
+ */
 auto run_benchmark(std::string const& label, std::string const& json, int iterations) -> BenchResult {
   // warm-up: one compress + decompress to populate caches, verification
   auto warm_compressed_result = yase_json::try_compress(json);
@@ -346,6 +364,7 @@ auto run_fast_crusher_benchmark(std::string const& label, std::string const& tem
   };
 }
 
+/// @brief バイト数を読みやすい単位の文字列へ変換する
 auto format_bytes(size_t bytes) -> std::string {
   if (bytes >= 1024 * 1024) {
     return std::to_string(bytes / (1024.0 * 1024.0)).substr(0, 5) + " MB";
@@ -356,14 +375,20 @@ auto format_bytes(size_t bytes) -> std::string {
   return std::to_string(bytes) + " B";
 }
 
+/// @brief 通常計測用の区切り線を出力する
 auto print_separator() { std::cout << "--------------------------------------------------------------\n"; }
 
+/// @brief 通常計測用のヘッダー行を出力する
 auto print_header() {
   print_separator();
   std::cout << "| Size       | Original   | Compressed | Ratio  | Compress  | Decompress | Iter |\n";
   print_separator();
 }
 
+/**
+ * @brief 通常計測の結果行を出力する
+ * @param r 計測結果
+ */
 auto print_result(BenchResult const& r) {
   auto ratio = static_cast<double>(r.compressed_size) / r.original_size * 100.0;
   std::printf("| %-10s | %-10s | %-10s | %5.1f%% | %8.3fms | %9.3fms | %4zu |\n",
@@ -376,8 +401,14 @@ auto print_result(BenchResult const& r) {
               r.iterations);
 }
 
+/// @brief 高速版計測用の区切り線を出力する
 auto print_fast_separator() { std::cout << "--------------------------------------------------------------------------\n"; }
 
+/**
+ * @brief 高速版計測用のヘッダー行を出力する
+ * @param baseline_col 比較元の列名
+ * @param fast_col 高速版の列名
+ */
 auto print_fast_header(char const* baseline_col, char const* fast_col) {
   print_fast_separator();
   std::printf("| %-12s | %-10s | %-10s | %-9s | %-9s | %-7s | %4s |\n",
@@ -385,6 +416,10 @@ auto print_fast_header(char const* baseline_col, char const* fast_col) {
   print_fast_separator();
 }
 
+/**
+ * @brief 高速版計測の結果行を出力する
+ * @param r 計測結果
+ */
 auto print_fast_result(FastBenchResult const& r) {
   auto const speedup = r.fast_ms > 0.0 ? (r.baseline_ms / r.fast_ms) : 0.0;
   std::printf("| %-12s | %-10s | %-10s | %7.3fms | %7.3fms | %6.2fx | %4zu |\n",
@@ -399,6 +434,10 @@ auto print_fast_result(FastBenchResult const& r) {
 
 } // namespace
 
+/**
+ * @brief 各ベンチマークを実行して結果を出力する
+ * @return 成功時は 0
+ */
 int main() {
   std::cout << "=== yase-json Benchmark ===\n\n";
 

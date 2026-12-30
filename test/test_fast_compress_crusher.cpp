@@ -9,6 +9,7 @@
 
 namespace {
 
+/// @brief 2 つの JSON 文字列が意味的に等しいか検証する
 auto verify_json_equal(std::string_view original, std::string_view result) -> void {
   glz::generic original_parsed, result_parsed;
   REQUIRE(glz::read_json(original_parsed, original) == 0);
