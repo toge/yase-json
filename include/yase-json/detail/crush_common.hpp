@@ -486,6 +486,10 @@ inline constexpr auto json_crush_swap_reverse_limited = [](std::u16string input,
 /// @brief 文字列の部分文字列ハッシュ計算器
 class RollingHash {
 public:
+  /**
+   * @brief 対象文字列のローリングハッシュ表を構築する
+   * @param input 対象の UTF-16 文字列
+   */
   explicit constexpr RollingHash(std::u16string_view const input) {
     prefix_.resize(input.size() + 1);
     powers_.resize(input.size() + 1);
@@ -496,18 +500,35 @@ public:
       powers_[i + 1] = powers_[i] * kBase;
     }
   }
+  /**
+   * @brief 指定位置・長さの部分文字列のハッシュ値を返す
+   * @param pos 開始位置
+   * @param length 部分文字列の長さ
+   * @return ハッシュ値
+   */
   [[nodiscard]] constexpr auto slice(size_t const pos, size_t const length) const noexcept -> uint64_t {
     return prefix_[pos + length] - prefix_[pos] * powers_[length];
   }
+  /**
+   * @brief 文字列全体のハッシュ値を計算する
+   * @param input 対象の UTF-16 文字列
+   * @return ハッシュ値
+   */
   static constexpr auto hash(std::u16string_view const input) noexcept -> uint64_t {
     uint64_t v = 0;
     for (auto const ch : input) v = v * kBase + code_unit(ch);
     return v;
   }
 private:
+  /**
+   * @brief 1 文字をハッシュ計算用の数値へ変換する
+   * @param v 対象文字
+   * @return 0 を避けた数値
+   */
   static constexpr auto code_unit(char16_t const v) noexcept -> uint64_t {
     return static_cast<uint64_t>(v) + 1;
   }
+  /// @brief ローリングハッシュの乗数（黄金比由来の奇数定数）
   static constexpr auto kBase = uint64_t{11400714819323198485ull};
   std::vector<uint64_t> prefix_;
   std::vector<uint64_t> powers_;
@@ -554,6 +575,13 @@ inline constexpr auto replacement_characters_utf16 = [] {
 /// @brief uncrush の辞書トークン数上限
 inline constexpr auto kMaxUncrushSplitTokens = replacement_characters_utf16.size();
 
+/**
+ * @brief 出力サイズ・処理量の上限付きで JSONCrush 文字列を復元する
+ * @param input crush 済み文字列
+ * @param max_size 展開結果の最大バイト数
+ * @param max_work 展開処理の総処理量上限
+ * @return 復元結果、またはエラー
+ */
 inline constexpr auto uncrush_with_limit(std::string_view const input, size_t const max_size,
                                          size_t const max_work = kMaxUncrushWork) -> result<std::string> {
   auto const max_intermediate_size = max_size <= std::numeric_limits<size_t>::max() / 2
@@ -674,12 +702,20 @@ inline constexpr auto uncrush_with_limit(std::string_view const input, size_t co
 /// @brief 候補文字列の重複判定用 constexpr オープンアドレス法ハッシュ集合
 class CandidateIndexSet {
 public:
+  /// @brief オープンアドレス法の 1 スロット
   struct Slot {
+    /// @brief 登録キーのハッシュ値
     uint64_t hash = 0;
+    /// @brief 候補プール内のインデックス
     size_t index = 0;
+    /// @brief スロットが使用中かどうか
     bool occupied = false;
   };
 
+  /**
+   * @brief 想定要素数に合わせた容量で集合を初期化する
+   * @param expected_count 登録見込みの要素数
+   */
   explicit constexpr CandidateIndexSet(size_t const expected_count) {
     auto capacity = size_t{16};
     while (capacity < expected_count * 2) {
@@ -709,6 +745,10 @@ public:
   }
 
 private:
+  /**
+   * @brief スロット表を指定サイズへ再構築する
+   * @param new_size 新しいスロット数（2 の累乗）
+   */
   constexpr auto rehash(size_t const new_size) -> void {
     auto old = std::move(slots_);
     slots_.assign(new_size, Slot{});
@@ -743,10 +783,12 @@ private:
     return candidates;
   }
 
+  /// @brief 部分文字列ハッシュと出現位置の組
   struct HashPos {
     uint64_t hash;
     size_t pos;
   };
+  /// @brief 列挙した候補と初出位置・長さの組
   struct FoundCandidate {
     OrderedCandidate candidate;
     size_t first_pos;
@@ -839,6 +881,7 @@ private:
           }
         }
       } else {
+        /// @brief ハッシュ衝突を実際の部分文字列で分類したグループ
         struct SubGroup {
           std::u16string_view sub;
           std::vector<size_t> positions;
@@ -946,6 +989,7 @@ constexpr auto count_candidates(std::u16string_view const string,
   auto const scan_max_len = std::min(max_cand_len, string.size());
   auto len_present = std::vector<bool>(scan_max_len + 1, false);
 
+  /// @brief 候補のハッシュと出現回数を保持するスロット
   struct Slot {
     uint64_t hash = 0;
     size_t len = 0;

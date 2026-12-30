@@ -73,9 +73,14 @@ private:
   auto encode_object(glz::generic::object_t const& object) -> detail::result<std::string>;
 };
 
+/**
+ * @brief コンパイル時に固定したフィールド集合で圧縮する FastCompressor
+ * @tparam Fields 圧縮対象として残すフィールド名
+ */
 template<FixedString... Fields>
 class StaticFastCompressor : private FastCompressor {
 public:
+  /// @brief テンプレート引数のフィールド集合を選択対象として設定する
   StaticFastCompressor() {
     set_fields({std::string(Fields)...});
   }

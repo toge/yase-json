@@ -13,9 +13,9 @@
 namespace yase_json::pipeline {
 
 /**
- * @brief Performs structural compression followed by substitution compression (JSONCrush).
- * @param input The raw JSON string view.
- * @return The compressed and crushed string, or error.
+ * @brief 構造圧縮の後に JSONCrush の置換圧縮を適用する
+ * @param input 元の JSON 文字列
+ * @return 構造圧縮と crush を適用した文字列、またはエラー
  */
 [[nodiscard]] inline auto try_compress_and_crush(std::string_view input) -> Result<std::string> {
   auto compressed_result = try_compress(input);
@@ -26,9 +26,9 @@ namespace yase_json::pipeline {
 }
 
 /**
- * @brief Reverses the substitution compression (JSONCrush) followed by structural decompression.
- * @param input The crushed and compressed string view.
- * @return The original JSON string, or error.
+ * @brief JSONCrush の置換圧縮を戻した後に構造圧縮を展開する
+ * @param input crush 済みの構造圧縮文字列
+ * @return 元の JSON 文字列、またはエラー
  */
 [[nodiscard]] inline auto try_uncrush_and_decompress(std::string_view input) -> Result<std::string> {
   auto uncrushed_result = try_uncrush(input);

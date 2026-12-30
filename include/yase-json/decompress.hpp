@@ -22,6 +22,11 @@
 
 namespace yase_json::detail {
 
+/**
+ * @brief 任意の値を glaze の汎用 DOM ノードへ変換する
+ * @param v 変換する値
+ * @return 汎用 DOM ノード
+ */
 template <typename T>
 auto make_node(T&& v) -> json_generic {
   auto node = json_generic{};
@@ -29,9 +34,28 @@ auto make_node(T&& v) -> json_generic {
   return node;
 }
 
+/**
+ * @brief 圧縮値キーを汎用 DOM ノードへ復元する
+ * @param key 圧縮された値キー
+ * @param values 値テーブル
+ * @param depth 現在の入れ子の深さ
+ * @param node_count 復元済みノード数
+ * @param byte_count 消費したバイト数
+ * @param count_node この呼び出しでノード数を加算するか
+ * @return 復元したノード、またはエラー
+ */
 inline auto decode(std::string_view key, glz::generic::array_t const& values, size_t const depth,
                    size_t& node_count, size_t& byte_count, bool count_node = true) -> result<json_generic>;
 
+/**
+ * @brief 圧縮された配列表現を汎用 DOM ノードへ復元する
+ * @param encoded "a|" 形式の配列エンコード
+ * @param values 値テーブル
+ * @param depth 現在の入れ子の深さ
+ * @param node_count 復元済みノード数
+ * @param byte_count 消費したバイト数
+ * @return 復元した配列ノード、またはエラー
+ */
 inline auto decode_array(std::string_view encoded, glz::generic::array_t const& values, size_t const depth,
                          size_t& node_count, size_t& byte_count) -> result<json_generic> {
   if (encoded == "a|") {
@@ -65,6 +89,11 @@ inline auto decode_array(std::string_view encoded, glz::generic::array_t const& 
   return make_node(std::move(array));
 }
 
+/**
+ * @brief 圧縮された真偽値表現を汎用 DOM ノードへ復元する
+ * @param encoded "b|T" または "b|F"
+ * @return 復元した真偽値ノード、またはエラー
+ */
 inline auto decode_bool(std::string_view encoded) -> result<json_generic> {
   if (encoded == "b|T") {
     return make_node(true);
@@ -75,6 +104,12 @@ inline auto decode_bool(std::string_view encoded) -> result<json_generic> {
   return err("Unknown boolean encoding");
 }
 
+/**
+ * @brief 符号付き整数を表す符号なし値から汎用 DOM ノードを生成する
+ * @param value 絶対値
+ * @param negative 負数かどうか
+ * @return 数値ノード、またはエラー
+ */
 inline auto make_integer_node_from_u64(uint64_t const value, bool const negative) -> result<json_generic> {
   auto node = json_generic{};
   if (negative) {
@@ -105,6 +140,12 @@ inline auto make_integer_node_from_u64(uint64_t const value, bool const negative
   return node;
 }
 
+/**
+ * @brief 10 進数字列から整数の汎用 DOM ノードを生成する
+ * @param digits 絶対値の 10 進数字列
+ * @param negative 負数かどうか
+ * @return 数値ノード、またはエラー
+ */
 inline auto make_integer_node(std::string_view digits, bool const negative) -> result<json_generic> {
   auto parse_double = [&]() -> result<json_generic> {
     auto signed_digits = std::string{};
@@ -131,6 +172,12 @@ inline auto make_integer_node(std::string_view digits, bool const negative) -> r
   return make_integer_node_from_u64(value, negative);
 }
 
+/**
+ * @brief 圧縮された数値表現を汎用 DOM ノードへ復元する
+ * @param encoded "n|" 形式の数値エンコード
+ * @param byte_count 消費したバイト数
+ * @return 数値ノード、またはエラー
+ */
 inline auto decode_number(std::string_view encoded, size_t& byte_count) -> result<json_generic> {
   if (byte_count >= kMaxDecompressedBytes) {
     return err("Decompression byte limit exceeded");
@@ -183,6 +230,11 @@ inline auto decode_number(std::string_view encoded, size_t& byte_count) -> resul
   return make_node(v == 0.0 ? 0.0 : v);
 }
 
+/**
+ * @brief 特殊数値表現を検証する（JSON では未対応エラーを返す）
+ * @param encoded "N|" 形式の特殊数値エンコード
+ * @return 常にエラー
+ */
 inline auto decode_special_number(std::string_view encoded) -> result<json_generic> {
   if (encoded == "N|+" || encoded == "N|-" || encoded == "N|0") {
     return err("Special number encoding is not supported in JSON");
@@ -190,6 +242,12 @@ inline auto decode_special_number(std::string_view encoded) -> result<json_gener
   return err("Unknown special number encoding");
 }
 
+/**
+ * @brief スキーマ内の文字列キー表現を復元する
+ * @param encoded キーエンコード
+ * @param byte_count 消費したバイト数
+ * @return 復元したキー文字列、またはエラー
+ */
 inline auto decode_schema_plain_string(std::string_view encoded, size_t& byte_count) -> result<std::string> {
   if (encoded.size() > 1 && encoded[1] == '|') {
     switch (encoded[0]) {
@@ -218,6 +276,12 @@ inline auto decode_schema_plain_string(std::string_view encoded, size_t& byte_co
   return std::string{encoded};
 }
 
+/**
+ * @brief base62 キーから値テーブル内の文字列エンコードを取得する
+ * @param key base62 形式の値キー
+ * @param values 値テーブル
+ * @return エンコード文字列のビュー、またはエラー
+ */
 inline auto lookup_schema_encoded(std::string_view key, glz::generic::array_t const& values) -> result<std::string_view> {
   auto index = from_base62(key);
   if (!index) {
@@ -233,6 +297,13 @@ inline auto lookup_schema_encoded(std::string_view key, glz::generic::array_t co
   return std::string_view{encoded_node.get<std::string>()};
 }
 
+/**
+ * @brief スキーマ配列内の 1 キーを復元する
+ * @param key 値テーブルを指すキー
+ * @param values 値テーブル
+ * @param byte_count 消費したバイト数
+ * @return 復元したキー、またはエラー
+ */
 inline auto decode_schema_key(std::string_view key, glz::generic::array_t const& values,
                               size_t& byte_count) -> result<std::string> {
   auto encoded = lookup_schema_encoded(key, values);
@@ -254,6 +325,14 @@ inline auto decode_schema_key(std::string_view key, glz::generic::array_t const&
   return decode_schema_plain_string(*encoded, byte_count);
 }
 
+/**
+ * @brief オブジェクトのキースキーマを復元する
+ * @param key スキーマを指す値キー
+ * @param values 値テーブル
+ * @param node_count 復元済みノード数
+ * @param byte_count 消費したバイト数
+ * @return 復元したキー一覧、またはエラー
+ */
 inline auto decode_schema(std::string_view key, glz::generic::array_t const& values,
                           size_t& node_count, size_t& byte_count) -> result<std::vector<std::string>> {
   auto encoded = lookup_schema_encoded(key, values);
@@ -312,6 +391,15 @@ inline auto decode_schema(std::string_view key, glz::generic::array_t const& val
   return keys;
 }
 
+/**
+ * @brief 圧縮されたオブジェクト表現を汎用 DOM ノードへ復元する
+ * @param encoded "o|" 形式のオブジェクトエンコード
+ * @param values 値テーブル
+ * @param depth 現在の入れ子の深さ
+ * @param node_count 復元済みノード数
+ * @param byte_count 消費したバイト数
+ * @return 復元したオブジェクトノード、またはエラー
+ */
 inline auto decode_object(std::string_view encoded, glz::generic::array_t const& values, size_t const depth,
                           size_t& node_count, size_t& byte_count) -> result<json_generic> {
   if (encoded == "o|") {
@@ -362,6 +450,16 @@ inline auto decode_object(std::string_view encoded, glz::generic::array_t const&
   return make_node(std::move(object));
 }
 
+/**
+ * @brief 圧縮値キーを汎用 DOM ノードへ復元する
+ * @param key 圧縮された値キー
+ * @param values 値テーブル
+ * @param depth 現在の入れ子の深さ
+ * @param node_count 復元済みノード数
+ * @param byte_count 消費したバイト数
+ * @param count_node この呼び出しでノード数を加算するか
+ * @return 復元したノード、またはエラー
+ */
 inline auto decode(std::string_view key, glz::generic::array_t const& values, size_t const depth,
                    size_t& node_count, size_t& byte_count, bool const count_node) -> result<json_generic> {
   if (depth >= kMaxDepth) {
@@ -471,9 +569,24 @@ struct StreamDecompressContext {
   size_t byte_count = 0;
 };
 
+/**
+ * @brief 圧縮値キーを JSON 文字列へ直接復元する
+ * @param ctx ストリーミング復元コンテキスト
+ * @param key 圧縮された値キー
+ * @param depth 現在の入れ子の深さ
+ * @param count_node この呼び出しでノード数を加算するか
+ * @param output 出力先（null の場合は検証のみ）
+ * @return 成功またはエラー
+ */
 inline auto decode_stream(StreamDecompressContext& ctx, std::string_view key, size_t const depth,
                           bool const count_node, std::string* output) -> result<void>;
 
+/**
+ * @brief 数値を JSON 文字列として出力へ追記する
+ * @param value 出力する値
+ * @param scratch 一時バッファ
+ * @param output 出力先（null の場合は出力しない）
+ */
 inline auto append_double_stream(double const value, std::string& scratch, std::string* output) -> void {
   if (output == nullptr) {
     return;
@@ -484,6 +597,14 @@ inline auto append_double_stream(double const value, std::string& scratch, std::
   output->append(scratch.data(), scratch.size());
 }
 
+/**
+ * @brief 符号付き整数を JSON 文字列として出力へ追記する
+ * @param value 絶対値
+ * @param negative 負数かどうか
+ * @param scratch 一時バッファ
+ * @param output 出力先（null の場合は出力しない）
+ * @return 成功またはエラー
+ */
 inline auto append_u64_stream(uint64_t const value, bool const negative, std::string& scratch,
                               std::string* output) -> result<void> {
   if (!negative) {
@@ -530,6 +651,13 @@ inline auto append_u64_stream(uint64_t const value, bool const negative, std::st
   return {};
 }
 
+/**
+ * @brief 圧縮された数値表現を JSON 文字列へ直接復元する
+ * @param encoded "n|" 形式の数値エンコード
+ * @param ctx ストリーミング復元コンテキスト
+ * @param output 出力先（null の場合は出力しない）
+ * @return 成功またはエラー
+ */
 inline auto decode_number_stream(std::string_view encoded, StreamDecompressContext& ctx,
                                  std::string* output) -> result<void> {
   if (ctx.byte_count >= kMaxDecompressedBytes) {
@@ -596,6 +724,12 @@ inline auto decode_number_stream(std::string_view encoded, StreamDecompressConte
   return {};
 }
 
+/**
+ * @brief スキーマ内の文字列キー表現をビューとして復元する
+ * @param encoded キーエンコード
+ * @param byte_count 消費したバイト数
+ * @return 復元したキーのビュー、またはエラー
+ */
 inline auto decode_schema_plain_view(std::string_view encoded, size_t& byte_count) -> result<std::string_view> {
   if (encoded.size() > 1 && encoded[1] == '|') {
     switch (encoded[0]) {
@@ -624,6 +758,13 @@ inline auto decode_schema_plain_view(std::string_view encoded, size_t& byte_coun
   return encoded;
 }
 
+/**
+ * @brief スキーマ配列内の 1 キーをビューとして復元する
+ * @param key 値テーブルを指すキー
+ * @param values 値テーブル
+ * @param byte_count 消費したバイト数
+ * @return 復元したキーのビュー、またはエラー
+ */
 inline auto decode_schema_key_stream(std::string_view key, std::vector<std::string> const& values,
                                      size_t& byte_count) -> result<std::string_view> {
   auto index = from_base62(key);
@@ -649,6 +790,12 @@ inline auto decode_schema_key_stream(std::string_view key, std::vector<std::stri
   return decode_schema_plain_view(encoded, byte_count);
 }
 
+/**
+ * @brief ストリーミング復元用にオブジェクトのキースキーマを解決・キャッシュする
+ * @param ctx ストリーミング復元コンテキスト
+ * @param key スキーマを指す値キー
+ * @return キャッシュ済みスキーマのインデックス、またはエラー
+ */
 inline auto decode_schema_stream(StreamDecompressContext& ctx, std::string_view key) -> result<size_t> {
   auto index = from_base62(key);
   if (!index) {
@@ -776,6 +923,14 @@ inline auto decode_schema_stream(StreamDecompressContext& ctx, std::string_view 
   return schema_idx;
 }
 
+/**
+ * @brief 圧縮された配列表現を JSON 文字列へ直接復元する
+ * @param ctx ストリーミング復元コンテキスト
+ * @param encoded "a|" 形式の配列エンコード
+ * @param depth 現在の入れ子の深さ
+ * @param output 出力先（null の場合は検証のみ）
+ * @return 成功またはエラー
+ */
 inline auto decode_array_stream(StreamDecompressContext& ctx, std::string_view encoded, size_t const depth,
                                 std::string* output) -> result<void> {
   if (output != nullptr) {
@@ -819,6 +974,14 @@ inline auto decode_array_stream(StreamDecompressContext& ctx, std::string_view e
   return {};
 }
 
+/**
+ * @brief 圧縮されたオブジェクト表現を JSON 文字列へ直接復元する
+ * @param ctx ストリーミング復元コンテキスト
+ * @param encoded "o|" 形式のオブジェクトエンコード
+ * @param depth 現在の入れ子の深さ
+ * @param output 出力先（null の場合は検証のみ）
+ * @return 成功またはエラー
+ */
 inline auto decode_object_stream(StreamDecompressContext& ctx, std::string_view encoded, size_t const depth,
                                  std::string* output) -> result<void> {
   if (encoded == "o|") {
@@ -894,6 +1057,15 @@ inline auto decode_object_stream(StreamDecompressContext& ctx, std::string_view 
   return {};
 }
 
+/**
+ * @brief 圧縮値キーを JSON 文字列へ直接復元する
+ * @param ctx ストリーミング復元コンテキスト
+ * @param key 圧縮された値キー
+ * @param depth 現在の入れ子の深さ
+ * @param count_node この呼び出しでノード数を加算するか
+ * @param output 出力先（null の場合は検証のみ）
+ * @return 成功またはエラー
+ */
 inline auto decode_stream(StreamDecompressContext& ctx, std::string_view key, size_t const depth,
                           bool const count_node, std::string* output) -> result<void> {
   if (depth >= kMaxDepth) {
@@ -983,6 +1155,11 @@ inline auto decode_stream(StreamDecompressContext& ctx, std::string_view key, si
 
 namespace yase_json {
 
+/**
+ * @brief compress-json 形式の文字列を元の JSON へ展開する
+ * @param compressed_json_str 構造圧縮された JSON 文字列
+ * @return 展開した JSON 文字列、またはエラー
+ */
 [[nodiscard]] inline auto try_decompress(std::string_view compressed_json_str) -> Result<std::string> {
   using CompressedPayload = std::tuple<std::vector<std::string>, std::string>;
   auto payload = CompressedPayload{};

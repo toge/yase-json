@@ -26,6 +26,7 @@ namespace detail {
 template <typename T>
 struct fixed_char_buffer_capacity : std::integral_constant<size_t, 0> {};
 
+/// @brief `std::array<char, N>` のバッファ容量を N として返す
 template <size_t N>
 struct fixed_char_buffer_capacity<std::array<char, N>> : std::integral_constant<size_t, N> {};
 
@@ -38,6 +39,7 @@ concept fixed_string_like = requires(T const& value) {
   requires (fixed_char_buffer_capacity<std::remove_cvref_t<decltype(value.buffer)>>::value > 0);
 };
 
+/// @brief `fixed_string_like` 型が持つ固定長バッファの容量
 template <fixed_string_like T>
 inline constexpr auto fixed_string_capacity_v =
   fixed_char_buffer_capacity<std::remove_cvref_t<decltype(std::declval<T const&>().buffer)>>::value;

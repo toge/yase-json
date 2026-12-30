@@ -36,8 +36,14 @@ using yase_json::detail::s_to_int_str;
 using yase_json::detail::string_from_view;
 using yase_json::detail::to_base62;
 
+/// @brief キー重複判定を線形探索からハッシュ索引へ切り替える要素数
 inline constexpr auto kLinearKeyLimit = size_t{16};
 
+/**
+ * @brief consteval compress / decompress の失敗通知
+ * @param message 診断メッセージ
+ * @note 非 constexpr 関数の呼び出しなので、定数評価中はコンパイルエラーになる
+ */
 [[noreturn]] inline void consteval_compress_fail(char const* message) noexcept {
   (void)message;
   std::abort();
@@ -147,6 +153,10 @@ struct ObjectKeyIndex {
   std::vector<size_t> slots{};
   std::vector<uint64_t> hashes{};
 
+  /**
+   * @brief キー一覧からハッシュ索引を構築する
+   * @param keys 登録するキー一覧
+   */
   constexpr auto build(std::vector<std::string> const& keys) -> void {
     auto capacity = size_t{64};
     while (capacity < keys.size() * 2) {
@@ -166,6 +176,10 @@ struct ObjectKeyIndex {
     }
   }
 
+  /**
+   * @brief ハッシュ索引のスロット表を再構築する
+   * @param new_capacity 新しいスロット数
+   */
   constexpr auto rehash(size_t const new_capacity) -> void {
     slots.assign(new_capacity, 0);
     auto const mask = new_capacity - 1;
@@ -224,7 +238,9 @@ struct ObjectKeyIndex {
   }
 };
 
+/// @brief consteval 用の簡易 JSON 値
 struct JsonValue {
+  /// @brief JSON 値の種別
   enum class Kind {
     Null,
     Bool,
@@ -236,25 +252,43 @@ struct JsonValue {
 
   Kind kind = Kind::Null;
   bool boolean = false;
+  /// @brief 文字列値または数値リテラル
   std::string text;
+  /// @brief 配列要素またはオブジェクト子ノードのインデックス
   std::vector<size_t> children;
+  /// @brief オブジェクトのキー一覧
   std::vector<std::string> keys;
 };
 
+/// @brief consteval 用のインデックスベース JSON ドキュメント
 struct JsonDocument {
   std::vector<JsonValue> nodes;
 };
 
+/// @brief パース結果のドキュメントとルートノード番号
 struct ParsedJson {
   JsonDocument doc;
   size_t root = 0;
 };
 
+/**
+ * @brief ドキュメントへノードを追加し、そのインデックスを返す
+ * @param doc 追加先のドキュメント
+ * @param value 追加するノード
+ * @return 追加したノードのインデックス
+ */
 constexpr auto append_node(JsonDocument& doc, JsonValue&& value) -> size_t {
   doc.nodes.push_back(std::move(value));
   return doc.nodes.size() - 1;
 }
 
+/**
+ * @brief 仮数部（整数部と小数部）を閾値と辞書順比較する
+ * @param first 仮数の先頭部分
+ * @param second 仮数の後続部分
+ * @param threshold 比較対象の閾値
+ * @return 負なら閾値未満、0 なら等しい、正なら閾値超え
+ */
 constexpr auto compare_significand_parts(std::string_view const first, std::string_view const second,
                                          std::string_view const threshold) noexcept -> int {
   auto const total = first.size() + second.size();
@@ -272,6 +306,11 @@ constexpr auto compare_significand_parts(std::string_view const first, std::stri
   return 0;
 }
 
+/**
+ * @brief 数値リテラルが double の表現範囲に収まるか検証する
+ * @param number 数値リテラル
+ * @return 範囲内なら true
+ */
 constexpr auto validate_double_range(std::string_view const number) noexcept -> bool {
   auto remaining = number;
   if (!remaining.empty() && remaining.front() == '-') {
@@ -348,11 +387,13 @@ constexpr auto validate_double_range(std::string_view const number) noexcept -> 
   return true;
 }
 
+/// @brief consteval 用の再帰下降 JSON パーサー
 struct JsonParser {
   std::string_view input;
   size_t pos = 0;
   JsonDocument doc;
 
+  /// @brief 現在位置から続く空白文字を読み飛ばす
   constexpr auto skip_whitespace() noexcept -> void {
     while (pos < input.size()) {
       auto const c = input[pos];
@@ -363,6 +404,10 @@ struct JsonParser {
     }
   }
 
+  /**
+   * @brief 4 桁の 16 進数エスケープを読み取る
+   * @return 読み取った 16bit 値
+   */
   constexpr auto parse_hex4() -> uint32_t {
     auto value = uint32_t{0};
     for (int i = 0; i < 4; ++i) {
@@ -385,6 +430,10 @@ struct JsonParser {
     return value;
   }
 
+  /**
+   * @brief JSON 文字列リテラルを読み取ってデコードする
+   * @return デコードした文字列
+   */
   constexpr auto parse_string() -> std::string {
     if (pos >= input.size() || input[pos] != '"') {
       consteval_compress_fail("yase-json: consteval: expected JSON string");
@@ -456,6 +505,10 @@ struct JsonParser {
     consteval_compress_fail("yase-json: consteval: unterminated JSON string");
   }
 
+  /**
+   * @brief JSON 数値リテラルを読み取り、範囲を検証して返す
+   * @return 数値リテラル文字列
+   */
   constexpr auto parse_number_lexeme() -> std::string {
     auto const start = pos;
     if (pos < input.size() && input[pos] == '-') {
@@ -505,6 +558,11 @@ struct JsonParser {
     return string_from_view(lexeme_view);
   }
 
+  /**
+   * @brief 現在位置に指定リテラルが続くか確認して読み進める
+   * @param literal 比較するリテラル
+   * @return 一致したら true
+   */
   constexpr auto match_literal(std::string_view const literal) noexcept -> bool {
     if (input.substr(pos, literal.size()) != literal) {
       return false;
@@ -513,6 +571,11 @@ struct JsonParser {
     return true;
   }
 
+  /**
+   * @brief JSON 値を 1 つ読み取ってノードを追加する
+   * @param depth 現在の入れ子の深さ
+   * @return 追加したノードのインデックス
+   */
   constexpr auto parse_value(size_t const depth) -> size_t {
     if (depth >= kMaxDepth) {
       consteval_compress_fail("yase-json: consteval: JSON depth limit exceeded");
@@ -640,6 +703,11 @@ struct JsonParser {
   }
 };
 
+/**
+ * @brief UTF-8 検証付きで JSON 文字列をパースする
+ * @param input 入力 JSON 文字列
+ * @return パース結果
+ */
 inline constexpr auto parse_json(std::string_view const input) -> ParsedJson {
   if (!validate_utf8(input)) {
     consteval_compress_fail("yase-json: consteval: invalid UTF-8 input");
@@ -655,6 +723,11 @@ inline constexpr auto parse_json(std::string_view const input) -> ParsedJson {
   return {std::move(parser.doc), root};
 }
 
+/**
+ * @brief 文字列を JSON 文字列リテラルとして追記する
+ * @param output 追記先の文字列
+ * @param value 出力する文字列
+ */
 constexpr auto append_json_string(std::string& output, std::string_view const value) -> void {
   constexpr auto hex = std::string_view{"0123456789abcdef"};
   output.push_back('"');
@@ -691,6 +764,7 @@ constexpr auto append_json_string(std::string& output, std::string_view const va
 
 /// @brief 文字列キーと値をハッシュ値付きで保持する定数評価用マップ
 struct ConstexprStringMap {
+  /// @brief 文字列キーと値のキャッシュエントリ
   struct Entry {
     uint64_t hash = 0;
     std::string key{};
@@ -701,6 +775,12 @@ struct ConstexprStringMap {
   std::vector<Entry> table{};
   size_t count = 0;
 
+  /**
+   * @brief キーに対応する値を検索する
+   * @param key 検索するキー
+   * @param h キーのハッシュ値
+   * @return 値へのポインタ（未登録なら nullptr）
+   */
   constexpr auto find(std::string_view const key, uint64_t const h) const noexcept -> std::string const* {
     if (table.empty()) {
       return nullptr;
@@ -716,6 +796,12 @@ struct ConstexprStringMap {
     return nullptr;
   }
 
+  /**
+   * @brief キーと値を登録する（既存キーなら値を上書きする）
+   * @param key 登録するキー
+   * @param value 登録する値
+   * @param h キーのハッシュ値
+   */
   constexpr auto insert(std::string key, std::string value, uint64_t const h) -> void {
     if (table.empty()) {
       table.resize(16);
@@ -738,6 +824,10 @@ struct ConstexprStringMap {
     ++count;
   }
 
+  /**
+   * @brief テーブルを指定サイズへ再構築する
+   * @param new_size 新しいスロット数
+   */
   constexpr auto rehash(size_t const new_size) -> void {
     auto old = std::move(table);
     table = std::vector<Entry>(new_size);
@@ -759,6 +849,7 @@ struct ConstexprStringMap {
 
 /// @brief CompressionMemory::values のインデックスとハッシュ値を保持し、重複文字列コピーを避ける索引
 struct ConstexprValueIndex {
+  /// @brief 値テーブル内のインデックスとキーを保持するエントリ
   struct Entry {
     uint64_t hash = 0;
     size_t value_index = 0;
@@ -769,6 +860,10 @@ struct ConstexprValueIndex {
   std::vector<Entry> table{};
   size_t count = 0;
 
+  /**
+   * @brief テーブルを指定サイズへ再構築する
+   * @param new_size 新しいスロット数
+   */
   constexpr auto rehash(size_t const new_size) -> void {
     auto old = std::move(table);
     table = std::vector<Entry>(new_size);
@@ -787,6 +882,12 @@ struct ConstexprValueIndex {
     }
   }
 
+  /**
+   * @brief 値を値テーブルへ登録し、重複しないキーを返す
+   * @param values 登録先の値テーブル
+   * @param value 登録する値
+   * @return 値に対応する base62 キー
+   */
   constexpr auto get_or_insert(std::vector<std::string>& values, std::string value) -> std::string {
     auto const h = fnv1a_hash(value);
     if (table.empty()) {
@@ -814,15 +915,26 @@ struct ConstexprValueIndex {
   }
 };
 
+/// @brief consteval 圧縮用の値テーブルとスキーマキャッシュ
 struct CompressionMemory {
   std::vector<std::string> values;
   ConstexprValueIndex value_cache;
   ConstexprStringMap schema_cache;
 
+  /**
+   * @brief 値を値テーブルへ登録し、そのキーを返す
+   * @param value 登録する値
+   * @return 値テーブルのキー
+   */
   constexpr auto get_value_key(std::string value) -> std::string {
     return value_cache.get_or_insert(values, std::move(value));
   }
 
+  /**
+   * @brief キー一覧をスキーマとして登録し、そのキーを返す
+   * @param keys オブジェクトのキー一覧
+   * @return スキーマのキー
+   */
   constexpr auto get_schema(std::vector<std::string> const& keys) -> std::string {
     auto signature = make_schema_signature(keys);
     auto const sig_hash = fnv1a_hash(signature);
@@ -847,6 +959,11 @@ struct CompressionMemory {
   }
 };
 
+/**
+ * @brief 10 進数字列の有効桁数（先頭ゼロを除く長さ）を返す
+ * @param digits 対象の数字列
+ * @return 有効桁数
+ */
 constexpr auto decimal_significant_digits(std::string_view digits) noexcept -> size_t {
   while (!digits.empty() && digits.front() == '0') {
     digits.remove_prefix(1);
@@ -854,6 +971,11 @@ constexpr auto decimal_significant_digits(std::string_view digits) noexcept -> s
   return digits.size();
 }
 
+/**
+ * @brief base62 エンコード文字列の実桁数を返す
+ * @param encoded エンコード文字列
+ * @return ':' 接頭辞を除いた長さ
+ */
 constexpr auto base62_digits_length(std::string_view encoded) noexcept -> size_t {
   if (!encoded.empty() && encoded.front() == ':') {
     encoded.remove_prefix(1);
@@ -861,18 +983,32 @@ constexpr auto base62_digits_length(std::string_view encoded) noexcept -> size_t
   return encoded.size();
 }
 
+/**
+ * @brief 10 進成分の有効桁数が上限以内か検証する
+ * @param digits 対象の数字列
+ */
 constexpr auto check_decimal_component_length(std::string_view digits) -> void {
   if (decimal_significant_digits(digits) > kMaxBase62DecimalDigits) {
     consteval_compress_fail("yase-json: ct::compress: number encoding too long");
   }
 }
 
+/**
+ * @brief base62 成分の桁数が上限以内か検証する
+ * @param encoded 対象のエンコード文字列
+ */
 constexpr auto check_encoded_component_length(std::string_view encoded) -> void {
   if (base62_digits_length(encoded) > kMaxBase62Digits) {
     consteval_compress_fail("yase-json: ct::compress: number encoding too long");
   }
 }
 
+/**
+ * @brief 数値リテラルを compress-json の数値エンコードへ変換する
+ * @param lexeme 数値リテラル
+ * @param already_validated 範囲検証済みかどうか
+ * @return "n|" 付きの数値エンコード
+ */
 constexpr auto encode_number_lexeme(std::string_view const lexeme, bool const already_validated = false)
   -> std::string {
   if (!already_validated && !validate_double_range(lexeme)) {
@@ -947,6 +1083,15 @@ constexpr auto encode_number_lexeme(std::string_view const lexeme, bool const al
   return result;
 }
 
+/**
+ * @brief ドキュメント内のノードを圧縮してキー文字列を返す
+ * @param doc 対象の JSON ドキュメント
+ * @param index 圧縮対象ノードのインデックス
+ * @param array_element 配列要素として null を "null" 扱いするか
+ * @param depth 現在の入れ子の深さ
+ * @param memory 圧縮先の値テーブルとキャッシュ
+ * @return 圧縮後のキー
+ */
 constexpr auto add_value(JsonDocument const& doc, size_t const index, bool const array_element,
                          size_t const depth, CompressionMemory& memory) -> std::string {
   if (depth >= kMaxDepth) {
@@ -993,6 +1138,12 @@ constexpr auto add_value(JsonDocument const& doc, size_t const index, bool const
   consteval_compress_fail("yase-json: ct::compress: unsupported JSON value");
 }
 
+/**
+ * @brief 値テーブルとルートキーを圧縮 JSON 配列へシリアライズする
+ * @param values 値テーブル
+ * @param root_key ルートキー
+ * @return 圧縮 JSON 文字列
+ */
 constexpr auto serialize_compressed(std::vector<std::string> const& values, std::string const& root_key)
   -> std::string {
   auto estimated = size_t{6} + root_key.size();
@@ -1014,6 +1165,11 @@ constexpr auto serialize_compressed(std::vector<std::string> const& values, std:
   return output;
 }
 
+/**
+ * @brief JSON 文字列をコンパイル時に構造圧縮して文字列で返す
+ * @param input 入力 JSON 文字列
+ * @return 圧縮結果文字列
+ */
 inline constexpr auto compress_to_string(std::string_view const input) -> std::string {
   auto const parsed = parse_json(input);
   auto memory = CompressionMemory{};
@@ -1037,6 +1193,11 @@ inline constexpr auto compress_output_buffer_capacity(size_t const input_size) n
   return bound < kMaxConstevalOutputSize ? bound : kMaxConstevalOutputSize;
 }
 
+/**
+ * @brief JSON 文字列をコンパイル時に構造圧縮して固定長バッファへ格納する
+ * @tparam Input 入力 JSON の FixedString
+ * @return 圧縮結果と長さ
+ */
 template <FixedString Input>
 [[nodiscard]] consteval auto compress_to_buffer()
   -> SizedConstevalOutputBuffer<compress_output_buffer_capacity(Input.sv().size())> {
@@ -1052,6 +1213,11 @@ template <FixedString Input>
   return out;
 }
 
+/**
+ * @brief 圧縮数値表現を JSON 数値リテラルとして出力へ追記する
+ * @param encoded "n|" 以降の数値エンコード
+ * @param output 追記先（null の場合は検証のみ）
+ */
 constexpr auto decode_compressed_number_into(std::string_view const encoded, std::string* output) -> void {
   auto remaining = encoded;
   auto negative = false;
@@ -1133,9 +1299,22 @@ struct DecompressContext {
   size_t byte_count = 0;
 };
 
+/**
+ * @brief 圧縮値キーを JSON 文字列として出力へ復元する
+ * @param ctx ストリーミング展開コンテキスト
+ * @param key 圧縮された値キー
+ * @param depth 現在の入れ子の深さ
+ * @param count_node この呼び出しでノード数を加算するか
+ * @param output 出力先（null の場合は検証のみ）
+ */
 constexpr auto decode_node(DecompressContext& ctx, std::string_view const key, size_t const depth,
                            bool const count_node, std::string* output) -> void;
 
+/**
+ * @brief 展開バイト数に上限チェック付きで加算する
+ * @param byte_count 現在の展開バイト数
+ * @param amount 加算するバイト数
+ */
 constexpr auto add_decoded_bytes(size_t& byte_count, size_t const amount) -> void {
   if (amount > kMaxDecompressedBytes - byte_count) {
     consteval_compress_fail("yase-json: ct::decompress: byte limit exceeded");
@@ -1143,6 +1322,11 @@ constexpr auto add_decoded_bytes(size_t& byte_count, size_t const amount) -> voi
   byte_count += amount;
 }
 
+/**
+ * @brief 展開ノード数に上限チェック付きで加算する
+ * @param node_count 現在のノード数
+ * @param amount 加算するノード数
+ */
 constexpr auto add_decoded_nodes(size_t& node_count, size_t const amount) -> void {
   if (amount > kMaxDecompressedNodes - node_count) {
     consteval_compress_fail("yase-json: ct::decompress: node limit exceeded");
@@ -1150,6 +1334,13 @@ constexpr auto add_decoded_nodes(size_t& node_count, size_t const amount) -> voi
   node_count += amount;
 }
 
+/**
+ * @brief 圧縮された配列表現を JSON 文字列へ復元する
+ * @param ctx ストリーミング展開コンテキスト
+ * @param encoded "a|" 形式の配列エンコード
+ * @param depth 現在の入れ子の深さ
+ * @param output 出力先（null の場合は検証のみ）
+ */
 constexpr auto decode_array(DecompressContext& ctx, std::string_view const encoded, size_t const depth,
                             std::string* output) -> void {
   if (output != nullptr) {
@@ -1186,6 +1377,13 @@ constexpr auto decode_array(DecompressContext& ctx, std::string_view const encod
   }
 }
 
+/**
+ * @brief base62 キーから値テーブル内のエンコード文字列を取得する
+ * @param source 展開対象のドキュメント
+ * @param key base62 形式の値キー
+ * @param values_index 値テーブルノードのインデックス
+ * @return 値インデックスとエンコード文字列のビュー
+ */
 constexpr auto lookup_schema_entry(JsonDocument const& source, std::string_view const key,
                                    size_t const values_index) -> std::pair<size_t, std::string_view> {
   auto const index = from_base62(key);
@@ -1203,6 +1401,12 @@ constexpr auto lookup_schema_entry(JsonDocument const& source, std::string_view 
   return {static_cast<size_t>(*index), encoded_node.text};
 }
 
+/**
+ * @brief スキーマ内の文字列キー表現を復元する
+ * @param encoded キーエンコード
+ * @param byte_count 展開バイト数
+ * @return 復元したキーのビュー
+ */
 constexpr auto decode_schema_plain_string(std::string_view const encoded, size_t& byte_count)
   -> std::string_view {
   if (encoded.size() > 1 && encoded[1] == '|') {
@@ -1224,6 +1428,14 @@ constexpr auto decode_schema_plain_string(std::string_view const encoded, size_t
   return encoded;
 }
 
+/**
+ * @brief スキーマ配列内の 1 キーを復元する
+ * @param source 展開対象のドキュメント
+ * @param key 値テーブルを指すキー
+ * @param values_index 値テーブルノードのインデックス
+ * @param byte_count 展開バイト数
+ * @return 復元したキーのビュー
+ */
 constexpr auto decode_schema_key(JsonDocument const& source, std::string_view const key,
                                  size_t const values_index, size_t& byte_count) -> std::string_view {
   auto const [idx, encoded] = lookup_schema_entry(source, key, values_index);
@@ -1243,6 +1455,12 @@ constexpr auto decode_schema_key(JsonDocument const& source, std::string_view co
   return decode_schema_plain_string(encoded, byte_count);
 }
 
+/**
+ * @brief オブジェクトのキースキーマを復元・キャッシュする
+ * @param ctx ストリーミング展開コンテキスト
+ * @param key スキーマを指す値キー
+ * @return キャッシュ済みスキーマのインデックス
+ */
 constexpr auto decode_schema(DecompressContext& ctx, std::string_view const key) -> size_t {
   auto const [schema_value_idx, encoded] = lookup_schema_entry(ctx.source, key, ctx.values_index);
   auto const cached_slot = ctx.schema_cache_slots[schema_value_idx];
@@ -1329,6 +1547,13 @@ constexpr auto decode_schema(DecompressContext& ctx, std::string_view const key)
   return schema_idx;
 }
 
+/**
+ * @brief 圧縮されたオブジェクト表現を JSON 文字列へ復元する
+ * @param ctx ストリーミング展開コンテキスト
+ * @param encoded "o|" 形式のオブジェクトエンコード
+ * @param depth 現在の入れ子の深さ
+ * @param output 出力先（null の場合は検証のみ）
+ */
 constexpr auto decode_object(DecompressContext& ctx, std::string_view const encoded, size_t const depth,
                              std::string* output) -> void {
   if (encoded == "o|") {
@@ -1386,6 +1611,14 @@ constexpr auto decode_object(DecompressContext& ctx, std::string_view const enco
   }
 }
 
+/**
+ * @brief 圧縮値キーを JSON 文字列として出力へ復元する
+ * @param ctx ストリーミング展開コンテキスト
+ * @param key 圧縮された値キー
+ * @param depth 現在の入れ子の深さ
+ * @param count_node この呼び出しでノード数を加算するか
+ * @param output 出力先（null の場合は検証のみ）
+ */
 constexpr auto decode_node(DecompressContext& ctx, std::string_view const key, size_t const depth,
                            bool const count_node, std::string* output) -> void {
   if (depth >= kMaxDepth) {
@@ -1460,6 +1693,11 @@ constexpr auto decode_node(DecompressContext& ctx, std::string_view const key, s
   }
 }
 
+/**
+ * @brief 圧縮 JSON 文字列をコンパイル時に展開して文字列で返す
+ * @param input 圧縮済み JSON 文字列
+ * @return 展開結果文字列
+ */
 inline constexpr auto decompress_to_string(std::string_view const input) -> std::string {
   auto const parsed = parse_json(input);
   auto const& root_node = parsed.doc.nodes[parsed.root];
@@ -1492,6 +1730,11 @@ inline constexpr auto decompress_to_string(std::string_view const input) -> std:
   return result;
 }
 
+/**
+ * @brief 圧縮 JSON 文字列をコンパイル時に展開して固定長バッファへ格納する
+ * @tparam Input 圧縮済み JSON の FixedString
+ * @return 展開結果と長さ
+ */
 template <FixedString Input>
 [[nodiscard]] consteval auto decompress_to_buffer() -> ConstevalOutputBuffer {
   auto const result = decompress_to_string(Input.sv());

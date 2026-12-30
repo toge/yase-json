@@ -24,15 +24,28 @@ namespace yase_json::detail {
 
 using json_generic = glz::generic_u64;
 
+/// @brief double で正確に表現できる最大の整数値
 inline constexpr auto kMaxSafeDoubleInteger = 9007199254740991.0;
 
+/// @brief 透過的な string_view 検索に対応する文字列ハッシュ
 struct string_hash {
   using is_transparent = void;
+  /**
+   * @brief 文字列ビューのハッシュ値を計算する
+   * @param sv 対象の文字列ビュー
+   * @return ハッシュ値
+   */
   auto operator()(std::string_view sv) const noexcept -> std::size_t {
     return std::hash<std::string_view>{}(sv);
   }
 };
 
+/**
+ * @brief 数値が有限値であることを検証する
+ * @param value 検証する値
+ * @param number エラーメッセージに載せる元の数値文字列
+ * @return 値、または非有限値エラー
+ */
 inline auto validate_finite_number(double const value, std::string_view const number) -> result<double> {
   if (!std::isfinite(value)) {
     return err("Non-finite number: " + std::string{number});
@@ -40,8 +53,14 @@ inline auto validate_finite_number(double const value, std::string_view const nu
   return value;
 }
 
-// vcpkg baseline で固定した glaze 同梱 fast_float は、桁あふれ・アンダーフロー時に
-// result_out_of_range を返しつつ有限値または inf を value へ格納する前提
+/**
+ * @brief JSON 数値トークンを double としてパースする
+ * @param token 数値トークン
+ * @param value パース結果の格納先
+ * @return パース結果のエラーコード
+ * @note vcpkg baseline で固定した glaze 同梱 fast_float は、桁あふれ・アンダーフロー時に
+ *       result_out_of_range を返しつつ有限値または inf を value へ格納する前提
+ */
 inline auto parse_json_double(std::string_view const token, double& value) noexcept -> std::errc {
   auto const [ptr, ec] = glz::fast_float::from_chars(
     token.data(), token.data() + token.size(), value, glz::fast_float::chars_format::json);
@@ -51,7 +70,12 @@ inline auto parse_json_double(std::string_view const token, double& value) noexc
   return ec;
 }
 
-// glaze 内蔵の数値パーサーでstrtod/std::stod を置き換える (freestanding 安全)
+/**
+ * @brief 数値文字列を double としてパースする
+ * @param number 数値文字列
+ * @return パースした有限値、またはエラー
+ * @note glaze 内蔵の数値パーサーで strtod/std::stod を置き換える（freestanding 安全）
+ */
 inline auto parse_number(std::string_view number) -> result<double> {
   auto value = double{0};
   if (auto const ec = glz::read_json(value, number)) {
@@ -105,6 +129,11 @@ inline constexpr auto needs_string_prefix_escape(std::string_view const value) n
   return false;
 }
 
+/**
+ * @brief 有限値を JSON の数値リテラル表現へ変換する
+ * @param value 変換する値
+ * @return JSON 数値文字列、またはエラー
+ */
 inline auto number_to_json_string(double const value) -> result<std::string> {
   if (value == 0.0) {
     return std::string{"0"};
@@ -123,6 +152,11 @@ inline auto number_to_json_string(double const value) -> result<std::string> {
   return out;
 }
 
+/**
+ * @brief 数値を compress-json の浮動小数点エンコードへ変換する
+ * @param value 変換する値
+ * @return エンコード結果、またはエラー
+ */
 inline auto num_to_s(double const value) -> result<std::string> {
   if (value == 0.0) {
     return std::string{"0"};
@@ -186,6 +220,11 @@ inline auto num_to_s(double const value) -> result<std::string> {
   return encoded;
 }
 
+/**
+ * @brief compress-json の浮動小数点エンコードを数値へ変換する
+ * @param encoded エンコード文字列
+ * @return 変換結果、またはエラー
+ */
 inline auto s_to_num(std::string_view encoded) -> result<double> {
   auto negative = false;
   if (!encoded.empty() && encoded.front() == '-') {
@@ -243,11 +282,19 @@ inline auto s_to_num(std::string_view encoded) -> result<double> {
   return negative ? -*parsed : *parsed;
 }
 
+/// @brief ワイド整数退避用マーカー文字の選択結果
 struct MarkerChoice {
+  /// @brief 選んだ制御文字のコード（未選択時は -1）
   int code = -1;
+  /// @brief 衝突を避けるために必要なマーカー連長
   size_t length = 0;
 };
 
+/**
+ * @brief 16 進 1 文字を数値へ変換する
+ * @param c 16 進文字
+ * @return 変換結果（不正文字なら -1）
+ */
 inline constexpr auto hex_digit_value(char const c) noexcept -> int {
   if (c >= '0' && c <= '9') {
     return c - '0';
@@ -261,6 +308,11 @@ inline constexpr auto hex_digit_value(char const c) noexcept -> int {
   return -1;
 }
 
+/**
+ * @brief 入力 JSON と衝突しない退避用マーカー文字を選ぶ
+ * @param json 対象の JSON 文字列
+ * @return 選んだマーカー文字と必要連長
+ */
 inline auto choose_marker(std::string_view const json) -> MarkerChoice {
   auto max_runs = std::array<size_t, 0x20>{};
   auto current_runs = std::array<size_t, 0x20>{};
@@ -306,6 +358,11 @@ inline auto choose_marker(std::string_view const json) -> MarkerChoice {
   return best;
 }
 
+/**
+ * @brief 64bit 整数として安全に扱う必要がある 10 進整数トークンか判定する
+ * @param token 数値トークン
+ * @return 16 桁以上で 64bit 範囲に収まる整数なら true
+ */
 inline auto is_wide_integer_token(std::string_view token) noexcept -> bool {
   auto const negative = !token.empty() && token.front() == '-';
   auto digits = negative ? token.substr(1) : token;
@@ -341,6 +398,11 @@ inline auto is_wide_integer_token(std::string_view token) noexcept -> bool {
   return true;
 }
 
+/**
+ * @brief 10 進整数トークンを compress-json の整数表現へ変換する
+ * @param token 10 進整数トークン
+ * @return 整数エンコード文字列
+ */
 inline auto encode_integer_lexeme(std::string_view token) -> std::string {
   auto negative = false;
   if (!token.empty() && token.front() == '-') {
@@ -355,16 +417,31 @@ inline auto encode_integer_lexeme(std::string_view token) -> std::string {
   return encoded;
 }
 
+/// @brief パース前の JSON 前処理結果
 struct PreparedJson {
+  /// @brief 書き換え後の JSON バッファ
   std::string buffer{};
+  /// @brief ワイド整数を退避するために使ったマーカー接頭辞
   std::string marker_prefix{};
+  /// @brief バッファへ書き換えたかどうか
   bool rewritten = false;
 
+  /**
+   * @brief 前処理後の JSON ビューを返す
+   * @param original 元の JSON 文字列
+   * @return 書き換え済みならバッファ、未書き換えなら元の文字列
+   */
   auto view(std::string_view const original) const noexcept -> std::string_view {
     return rewritten ? std::string_view{buffer} : original;
   }
 };
 
+/**
+ * @brief 指定位置の後続の空白を除いて ':' が続くか判定する
+ * @param json 対象の JSON 文字列
+ * @param pos 判定開始位置
+ * @return ':' が続くなら true
+ */
 inline auto followed_by_colon(std::string_view const json, size_t pos) noexcept -> bool {
   while (pos < json.size()) {
     auto const c = json[pos];
@@ -376,8 +453,13 @@ inline auto followed_by_colon(std::string_view const json, size_t pos) noexcept 
   return pos < json.size() && json[pos] == ':';
 }
 
-// 64bit 整数の範囲に収まる 16 桁以上の平文整数リテラルを衝突しない文字列へ置換し、
-// glz::generic (f64) の安全なパーサーを通して数値リテラルを失わずに済ませる
+/**
+ * @brief ワイド整数リテラルを文字列へ退避してパース可能な JSON に前処理する
+ * @param json 元の JSON 文字列
+ * @return 前処理結果、またはエラー
+ * @note 64bit 整数の範囲に収まる 16 桁以上の平文整数リテラルを衝突しない文字列へ置換し、
+ *       glz::generic (f64) の安全なパーサーを通して数値リテラルを失わずに済ませる
+ */
 inline auto prepare_json(std::string_view const json) -> result<PreparedJson> {
   auto prepared = PreparedJson{};
   auto out = std::string{};
@@ -453,6 +535,11 @@ inline auto prepare_json(std::string_view const json) -> result<PreparedJson> {
   return prepared;
 }
 
+/**
+ * @brief 文字列が JSON の数値リテラルとして妥当か判定する
+ * @param token 判定対象のトークン
+ * @return 妥当な数値リテラルなら true
+ */
 inline auto is_json_number_token(std::string_view const token) noexcept -> bool {
   if (token.empty()) {
     return false;
@@ -500,6 +587,11 @@ inline auto is_json_number_token(std::string_view const token) noexcept -> bool 
   return i == token.size();
 }
 
+/**
+ * @brief アンダーフローする小数リテラルを 0 へ書き換える
+ * @param json 対象の JSON 文字列
+ * @return 書き換えの有無と書き換え後の文字列
+ */
 inline auto rewrite_underflow_numbers(std::string_view const json) -> std::pair<bool, std::string> {
   auto out = std::string{};
   auto changed = false;
@@ -557,6 +649,11 @@ inline auto rewrite_underflow_numbers(std::string_view const json) -> std::pair<
   return {true, std::move(out)};
 }
 
+/**
+ * @brief JSON 文字列を glaze の汎用 DOM へパースする
+ * @param view 前処理済みの JSON 文字列
+ * @return パース結果、またはエラー
+ */
 inline auto parse_json_document(std::string_view const view) -> result<glz::generic> {
   auto data = glz::generic{};
   auto const ec = glz::read_json(data, view);
@@ -577,6 +674,11 @@ inline auto parse_json_document(std::string_view const view) -> result<glz::gene
   return data;
 }
 
+/**
+ * @brief 数値を compress-json の "n|" 付き表現へ変換する
+ * @param value 変換する値
+ * @return エンコード結果、またはエラー
+ */
 inline auto encode_number(double const value) -> result<std::string> {
   if (!std::isfinite(value)) {
     return err("Non-finite numbers are not supported in JSON");
@@ -605,7 +707,9 @@ inline auto encode_number(double const value) -> result<std::string> {
   return out;
 }
 
+/// @brief 構造圧縮中の値テーブルとスキーマキャッシュを保持するコンテキスト
 struct CompressionMemory {
+  /// @brief 圧縮後の各値文字列
   std::vector<std::string> values{};
   std::unordered_map<std::string, std::string,
                      string_hash, std::equal_to<>> value_cache{};
@@ -648,6 +752,11 @@ struct CompressionMemory {
     return it->second;
   }
 
+  /**
+   * @brief 所有文字列を値テーブルへ登録し、そのキーを返す
+   * @param value 登録する文字列
+   * @return 値テーブルのキー
+   */
   auto get_value_key(std::string value) -> std::string {
     return std::string{get_value_key_owned(std::move(value))};
   }
@@ -698,6 +807,11 @@ struct CompressionMemory {
     return it->second;
   }
 
+  /**
+   * @brief キー一覧をスキーマとして登録し、そのキーを返す
+   * @param keys オブジェクトのキー一覧
+   * @return スキーマのキー
+   */
   auto get_schema(std::vector<std::string> const& keys) -> std::string {
     schema_sig_scratch.clear();
     for (auto const& key : keys) {
@@ -842,6 +956,13 @@ struct CompressionMemory {
     return err("Unsupported JSON value");
   }
 
+  /**
+   * @brief 値を圧縮してキー文字列として返す
+   * @param value 圧縮対象の値
+   * @param array_element 配列要素として null を "null" 扱いするか
+   * @param depth 現在の入れ子の深さ
+   * @return 圧縮後のキー、またはエラー
+   */
   auto add_value(glz::generic const& value, bool const array_element = false, size_t const depth = 0) -> result<std::string> {
     auto out = std::string{};
     auto res = add_value_into(value, out, array_element, depth);
@@ -852,7 +973,13 @@ struct CompressionMemory {
   }
 };
 
-// 3箇所で重複していた圧縮結果のシリアライズを集約
+/**
+ * @brief 圧縮結果の値テーブルとルートキーを JSON 配列へシリアライズする
+ * @param values 値テーブル
+ * @param root_key ルートキー
+ * @return 圧縮 JSON 文字列、またはエラー
+ * @note 3 箇所で重複していた圧縮結果のシリアライズを集約
+ */
 inline auto write_compressed(std::vector<std::string> const& values, std::string const& root_key) -> result<std::string> {
   auto total_size = values.size() * 3 + root_key.size() + 4;
   for (auto const& value : values) {

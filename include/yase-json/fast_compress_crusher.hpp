@@ -72,9 +72,17 @@ private:
   bool           crusher_ready_{};
 };
 
+/**
+ * @brief コンパイル時に固定したフィールド集合で圧縮する FastCompressCrusher
+ * @tparam Fields 圧縮対象として残すフィールド名
+ */
 template<FixedString... Fields>
 class StaticFastCompressCrusher : private FastCompressCrusher {
 public:
+  /**
+   * @brief コンストラクタ
+   * @param warmup_threshold 辞書構築を開始するまでのフォールバック回数
+   */
   explicit StaticFastCompressCrusher(std::size_t const warmup_threshold = 2)
     : FastCompressCrusher(warmup_threshold) {
     set_fields({std::string(Fields)...});
