@@ -174,13 +174,10 @@ inline auto FastCompressor::try_compress(std::string_view json_str) -> Result<st
 }
 
 inline auto FastCompressor::restore_schema_snapshot() -> void {
-  for (auto i = schema_snapshot_size_; i < memory_.values.size(); ++i) {
-    if (auto const it = memory_.value_cache.find(std::string_view{memory_.values[i]});
-        it != memory_.value_cache.end()) {
-      memory_.value_cache.erase(it);
-    }
+  while (memory_.values.size() > schema_snapshot_size_) {
+    memory_.value_index.erase(std::string_view{memory_.values.back()}, memory_.values);
+    memory_.values.pop_back();
   }
-  memory_.values.resize(schema_snapshot_size_);
   if (memory_.schema_cache.size() > 1) {
     for (auto it = memory_.schema_cache.begin(); it != memory_.schema_cache.end();) {
       if (it->second != cached_schema_key_) {
@@ -212,7 +209,7 @@ inline auto FastCompressor::encode_object(glz::generic::object_t const& object) 
 inline auto FastCompressor::clear_state() noexcept -> void {
   // コンテナを再利用してバケット再確保を避け、noexcept を保証する
   memory_.values.clear();
-  memory_.value_cache.clear();
+  memory_.value_index.clear();
   memory_.schema_cache.clear();
   memory_.marker_prefix.clear();
   schema_snapshot_size_ = 0;

@@ -111,6 +111,25 @@ inline constexpr auto to_base62(uint64_t value) -> std::string {
 }
 
 /**
+ * @brief 符号なし整数を base62 文字列として出力バッファへ直接追記する
+ * @param output 追記先の文字列
+ * @param value 変換する値
+ */
+inline constexpr auto append_base62(std::string& output, uint64_t value) -> void {
+  if (value == 0) {
+    output.push_back('0');
+    return;
+  }
+  auto buf = std::array<char, 12>{};
+  auto pos = buf.size();
+  while (value > 0) {
+    buf[--pos] = BASE62_CHARS[value % 62];
+    value /= 62;
+  }
+  output.append(buf.data() + pos, buf.size() - pos);
+}
+
+/**
  * @brief base62 文字列を符号なし整数へ変換する
  * @param encoded base62 文字列
  * @return 変換結果、またはエラー
