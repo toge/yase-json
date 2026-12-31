@@ -770,7 +770,7 @@ public:
                                           std::vector<OrderedCandidate> const& pool,
                                           size_t const index) -> bool {
     if ((count_ + 1) * 2 > slots_.size()) {
-      rehash(slots_.size() * 2);
+      rehash(slots_.empty() ? 16 : slots_.size() * 2);
     }
     auto const mask = slots_.size() - 1;
     auto pos = static_cast<size_t>(h) & mask;
@@ -807,7 +807,7 @@ private:
   }
 
   std::vector<Slot> slots_;
-  uint32_t gen_ = 0;
+  uint32_t gen_ = 1;
   size_t count_ = 0;
 };
 
@@ -1100,6 +1100,7 @@ constexpr auto count_candidates(std::u16string_view const string, std::vector<Or
     }
   }
 
+  auto active_capacity = size_t{0};
   auto mask = size_t{0};
   if (big_count > 0) {
     auto capacity = size_t{16};
@@ -1116,7 +1117,8 @@ constexpr auto count_candidates(std::u16string_view const string, std::vector<Or
       }
       workspace.gen = 1;
     }
-    mask = workspace.slots.size() - 1;
+    active_capacity = capacity;
+    mask = active_capacity - 1;
   }
   auto const mix_key = [](uint64_t const h, size_t const len) noexcept -> size_t {
     return static_cast<size_t>(h ^ (static_cast<uint64_t>(len) * uint64_t{0x9e3779b97f4a7c15ull}));
@@ -1174,7 +1176,8 @@ constexpr auto count_candidates(std::u16string_view const string, std::vector<Or
       }
     }
 
-    for (auto const& slot : workspace.slots) {
+    for (size_t i = 0; i < active_capacity; ++i) {
+      auto const& slot = workspace.slots[i];
       if (slot.gen == workspace.gen) {
         candidates[slot.cand_idx].count = slot.count;
       }
