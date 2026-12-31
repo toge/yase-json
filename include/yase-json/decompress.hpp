@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <expected>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -570,6 +571,50 @@ struct StreamDecompressContext {
 };
 
 /**
+ * @brief ストリーミング復元コンテキストの展開バイト数に上限チェック付きで加算する
+ * @param ctx ストリーミング復元コンテキスト
+ * @param amount 加算するバイト数
+ * @return 成功または上限超過エラー
+ */
+inline auto add_stream_bytes(StreamDecompressContext& ctx, size_t const amount) -> result<void> {
+  if (ctx.byte_count > kMaxDecompressedBytes || amount > kMaxDecompressedBytes - ctx.byte_count) {
+    return err("Decompression byte limit exceeded");
+  }
+  ctx.byte_count += amount;
+  return {};
+}
+
+/// @brief ストリーミング復元で JSON 文字列を上限計上付きで出力へ追記する
+inline auto append_json_string_stream(StreamDecompressContext& ctx, std::string_view const sv,
+                                      std::string* output) -> result<void> {
+  if (!needs_json_escape(sv)) {
+    if (auto added = add_stream_bytes(ctx, sv.size() + 2); !added) {
+      return added;
+    }
+    if (output != nullptr) {
+      output->push_back('"');
+      output->append(sv.data(), sv.size());
+      output->push_back('"');
+    }
+    return {};
+  }
+  auto const remaining =
+    ctx.byte_count > kMaxDecompressedBytes ? size_t{0} : kMaxDecompressedBytes - ctx.byte_count;
+  if (remaining < 3 || sv.size() > remaining - 3) {
+    return err("Decompression byte limit exceeded");
+  }
+  ctx.scratch.clear();
+  (void)glz::write_json(sv, ctx.scratch);
+  if (auto added = add_stream_bytes(ctx, ctx.scratch.size()); !added) {
+    return added;
+  }
+  if (output != nullptr) {
+    output->append(ctx.scratch.data(), ctx.scratch.size());
+  }
+  return {};
+}
+
+/**
  * @brief 圧縮値キーを JSON 文字列へ直接復元する
  * @param ctx ストリーミング復元コンテキスト
  * @param key 圧縮された値キー
@@ -591,9 +636,9 @@ inline auto append_double_stream(double const value, std::string& scratch, std::
   if (output == nullptr) {
     return;
   }
-  auto const node = make_node(value == 0.0 ? 0.0 : value);
+  auto const normalized = value == 0.0 ? 0.0 : value;
   scratch.clear();
-  (void)glz::write_json(node, scratch);
+  (void)glz::write_json(normalized, scratch);
   output->append(scratch.data(), scratch.size());
 }
 
@@ -838,16 +883,16 @@ inline auto decode_schema_stream(StreamDecompressContext& ctx, std::string_view 
 
       schema.json_key_prefixes.reserve(key_count);
       schema.is_duplicate.reserve(key_count);
-      auto unique_entries = std::vector<std::pair<std::string_view, size_t>>{};
-      unique_entries.reserve(key_count);
+      auto unique_keys = std::vector<std::string_view>{};
       auto seen_set = std::unordered_set<std::string_view>{};
       auto const use_hash = key_count > 16;
       if (use_hash) {
         seen_set.reserve(key_count);
+      } else {
+        unique_keys.reserve(key_count);
       }
 
       auto pos = size_t{2};
-      auto orig_idx = size_t{0};
       while (pos <= encoded.size()) {
         auto const next = encoded.find('|', pos);
         auto const part = next == std::string_view::npos ? encoded.substr(pos) : encoded.substr(pos, next - pos);
@@ -860,8 +905,7 @@ inline auto decode_schema_stream(StreamDecompressContext& ctx, std::string_view 
         if (use_hash) {
           is_dup = !seen_set.insert(*decoded_key).second;
         } else {
-          for (auto const& [existing_key, existing_idx] : unique_entries) {
-            (void)existing_idx;
+          for (auto const existing_key : unique_keys) {
             if (existing_key == *decoded_key) {
               is_dup = true;
               break;
@@ -874,15 +918,22 @@ inline auto decode_schema_stream(StreamDecompressContext& ctx, std::string_view 
           schema.json_key_prefixes.emplace_back();
         } else {
           schema.is_duplicate.push_back(0);
-          unique_entries.emplace_back(*decoded_key, orig_idx);
+          if (!use_hash) {
+            unique_keys.push_back(*decoded_key);
+          }
           auto prefix = std::string{};
           prefix.reserve(decoded_key->size() + 3);
           append_glaze_json_string(prefix, *decoded_key, ctx.scratch);
           prefix.push_back(':');
+          // エスケープや引用符で膨張した分も展開バイト上限へ計上する
+          if (prefix.size() > decoded_key->size()) {
+            if (auto added = add_stream_bytes(ctx, prefix.size() - decoded_key->size()); !added) {
+              return std::unexpected(std::move(added).error());
+            }
+          }
           schema.json_key_prefixes.push_back(std::move(prefix));
         }
 
-        ++orig_idx;
         if (next == std::string_view::npos) {
           break;
         }
@@ -912,6 +963,12 @@ inline auto decode_schema_stream(StreamDecompressContext& ctx, std::string_view 
     prefix.reserve(single->size() + 3);
     append_glaze_json_string(prefix, *single, ctx.scratch);
     prefix.push_back(':');
+    // エスケープや引用符で膨張した分も展開バイト上限へ計上する
+    if (prefix.size() > single->size()) {
+      if (auto added = add_stream_bytes(ctx, prefix.size() - single->size()); !added) {
+        return std::unexpected(std::move(added).error());
+      }
+    }
     schema.json_key_prefixes.push_back(std::move(prefix));
   }
 
@@ -1075,6 +1132,9 @@ inline auto decode_stream(StreamDecompressContext& ctx, std::string_view key, si
     return err("Decompression node limit exceeded");
   }
   if (key.empty() || key == "_") {
+    if (auto added = add_stream_bytes(ctx, 4); !added) {
+      return added;
+    }
     if (output != nullptr) {
       *output += "null";
     }
@@ -1100,12 +1160,18 @@ inline auto decode_stream(StreamDecompressContext& ctx, std::string_view key, si
         return decode_array_stream(ctx, encoded, depth, output);
       case 'b':
         if (encoded == "b|T") {
+          if (auto added = add_stream_bytes(ctx, 4); !added) {
+            return added;
+          }
           if (output != nullptr) {
             *output += "true";
           }
           return {};
         }
         if (encoded == "b|F") {
+          if (auto added = add_stream_bytes(ctx, 5); !added) {
+            return added;
+          }
           if (output != nullptr) {
             *output += "false";
           }
@@ -1125,30 +1191,14 @@ inline auto decode_stream(StreamDecompressContext& ctx, std::string_view key, si
         }
         ctx.byte_count += encoded.size();
         return decode_object_stream(ctx, encoded, depth, output);
-      case 's': {
-        auto const length = encoded.size() - 2;
-        if (length > kMaxDecompressedBytes - ctx.byte_count) {
-          return err("Decompression byte limit exceeded");
-        }
-        ctx.byte_count += length;
-        if (output != nullptr) {
-          append_glaze_json_string(*output, encoded.substr(2), ctx.scratch);
-        }
-        return {};
-      }
+      case 's':
+        return append_json_string_stream(ctx, encoded.substr(2), output);
       default:
         break;
     }
   }
 
-  if (encoded.size() > kMaxDecompressedBytes - ctx.byte_count) {
-    return err("Decompression byte limit exceeded");
-  }
-  ctx.byte_count += encoded.size();
-  if (output != nullptr) {
-    append_glaze_json_string(*output, encoded, ctx.scratch);
-  }
-  return {};
+  return append_json_string_stream(ctx, encoded, output);
 }
 
 } // namespace yase_json::detail
@@ -1161,12 +1211,12 @@ namespace yase_json {
  * @return 展開した JSON 文字列、またはエラー
  */
 [[nodiscard]] inline auto try_decompress(std::string_view compressed_json_str) -> Result<std::string> {
-  using CompressedPayload = std::tuple<std::vector<std::string>, std::string>;
+  using CompressedPayload = std::tuple<std::vector<std::string>, std::optional<std::string>>;
   auto payload = CompressedPayload{};
   if (auto const fast_ec = glz::read_json(payload, compressed_json_str);
-      !fast_ec && !std::get<1>(payload).empty()) {
+      !fast_ec && std::get<1>(payload).has_value()) {
     auto const& values = std::get<0>(payload);
-    auto const& root_key = std::get<1>(payload);
+    auto const& root_key = *std::get<1>(payload);
     auto ctx = detail::StreamDecompressContext{
       .values = values,
       .schema_cache_slots = std::vector<size_t>(values.size(), 0),

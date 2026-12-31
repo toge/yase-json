@@ -63,6 +63,9 @@ private:
   std::vector<std::string> target_fields_{};
   bool is_selective_{false};
 
+  /** @brief スキーマキャッシュと内部状態を消去する（世代番号は増やさない） */
+  auto clear_state() noexcept -> void;
+
   /** @brief オブジェクトのキーがスキーマと一致するか確認する */
   auto keys_match_schema(glz::generic::object_t const& object) const -> bool;
 
@@ -148,17 +151,26 @@ inline auto FastCompressor::try_compress(std::string_view json_str) -> Result<st
     }
     cached_schema_key_ = memory_.get_schema(cached_keys_);
     schema_snapshot_size_ = memory_.values.size();
+    auto encoded = encode_object(object);
+    if (!encoded) {
+      clear_state();
+      return encoded;
+    }
     schema_cached_ = true;
-
-    return encode_object(object);
+    return encoded;
   }
 
   // 2回目以降: スナップショット以降の追加分のみ巻き戻して値部分をエンコード
-  last_schema_hit_ = true;
   restore_schema_snapshot();
   memory_.marker_prefix = prepared->marker_prefix;
 
-  return encode_object(object);
+  auto encoded = encode_object(object);
+  if (!encoded) {
+    restore_schema_snapshot();
+    return encoded;
+  }
+  last_schema_hit_ = true;
+  return encoded;
 }
 
 inline auto FastCompressor::restore_schema_snapshot() -> void {
@@ -197,18 +209,22 @@ inline auto FastCompressor::encode_object(glz::generic::object_t const& object) 
   return detail::write_compressed(memory_.values, root_key);
 }
 
-inline auto FastCompressor::reset() noexcept -> void {
+inline auto FastCompressor::clear_state() noexcept -> void {
   // コンテナを再利用してバケット再確保を避け、noexcept を保証する
   memory_.values.clear();
   memory_.value_cache.clear();
   memory_.schema_cache.clear();
   memory_.marker_prefix.clear();
   schema_snapshot_size_ = 0;
-  ++schema_generation_;
   schema_cached_ = false;
   last_schema_hit_ = false;
   cached_keys_.clear();
   cached_schema_key_.clear();
+}
+
+inline auto FastCompressor::reset() noexcept -> void {
+  clear_state();
+  ++schema_generation_;
 }
 
 inline auto FastCompressor::keys_match_schema(glz::generic::object_t const& object) const -> bool {
@@ -267,10 +283,6 @@ private:
 // --- FastCrusher 実装 ---
 
 inline auto FastCrusher::warm_up(std::string_view template_json) -> Result<void> {
-  if (template_json.size() > detail::kMaxCrushInputSize) {
-    return detail::err("Crush input size limit exceeded");
-  }
-  reset();
   auto result = build_dictionary(template_json);
   if (!result) {
     return std::unexpected(std::move(result).error());
@@ -279,15 +291,14 @@ inline auto FastCrusher::warm_up(std::string_view template_json) -> Result<void>
 }
 
 inline auto FastCrusher::try_crush(std::string_view input) -> Result<std::string> {
+  if (!dictionary_built_) {
+    return build_dictionary(input);
+  }
   if (detail::contains_crush_delimiter(input)) {
     return detail::err("Input contains reserved delimiter U+0001");
   }
   if (input.size() > detail::kMaxCrushInputSize) {
     return detail::err("Crush input size limit exceeded");
-  }
-  if (!dictionary_built_) {
-    reset();
-    return build_dictionary(input);
   }
 
   auto string_result = detail::utf8_to_utf16(input);
@@ -323,13 +334,13 @@ inline auto FastCrusher::build_dictionary(std::string_view template_json) -> Res
   auto string = std::move(*string_result);
   string = detail::json_crush_swap(string);
 
+  auto next_dictionary = std::vector<DictEntry>{};
   auto crushed = detail::run_greedy_loop(
     std::move(string), 50,
-    [this](std::u16string const& pattern, char16_t const replace_char) {
-      dictionary_.push_back({pattern, replace_char});
+    [&next_dictionary](std::u16string const& pattern, char16_t const replace_char) {
+      next_dictionary.push_back({pattern, replace_char});
     }
   );
-  dictionary_built_ = true;
 
   auto output = std::move(crushed.crushed);
   if (!crushed.split.empty()) {
@@ -337,7 +348,13 @@ inline auto FastCrusher::build_dictionary(std::string_view template_json) -> Res
     output += crushed.split;
   }
   output.push_back(u'_');
-  return detail::utf16_to_utf8(output);
+  auto utf8 = detail::utf16_to_utf8(output);
+  if (!utf8) {
+    return utf8;
+  }
+  dictionary_ = std::move(next_dictionary);
+  dictionary_built_ = true;
+  return utf8;
 }
 
 inline auto FastCrusher::apply_dictionary(std::u16string string) const -> detail::result<std::string> {
