@@ -734,7 +734,9 @@ public:
 
   /// @brief 文字列ビューで検索し、未登録なら所有文字列を values へ追加する
   auto find_or_insert_view(std::vector<std::string>& values, std::string_view const value) -> uint32_t {
-    ensure_capacity();
+    if (slots_.empty()) {
+      slots_.assign(16, Slot{});
+    }
     auto const h = hash_value(value);
     auto const mask = slots_.size() - 1;
     auto pos = static_cast<size_t>(h) & mask;
@@ -743,6 +745,14 @@ public:
         return slots_[pos].index;
       }
       pos = (pos + 1) & mask;
+    }
+    if ((count_ + 1) * 10 >= slots_.size() * 7) {
+      rehash(slots_.size() * 2);
+      auto const new_mask = slots_.size() - 1;
+      pos = static_cast<size_t>(h) & new_mask;
+      while (slots_[pos].gen == gen_) {
+        pos = (pos + 1) & new_mask;
+      }
     }
     auto const index = static_cast<uint32_t>(values.size());
     values.emplace_back(value.data(), value.size());
@@ -753,7 +763,9 @@ public:
 
   /// @brief 所有済み文字列で検索し、未登録なら values へムーブして追加する
   auto find_or_insert_owned(std::vector<std::string>& values, std::string&& value) -> uint32_t {
-    ensure_capacity();
+    if (slots_.empty()) {
+      slots_.assign(16, Slot{});
+    }
     auto const h = hash_value(value);
     auto const mask = slots_.size() - 1;
     auto pos = static_cast<size_t>(h) & mask;
@@ -763,6 +775,14 @@ public:
       }
       pos = (pos + 1) & mask;
     }
+    if ((count_ + 1) * 10 >= slots_.size() * 7) {
+      rehash(slots_.size() * 2);
+      auto const new_mask = slots_.size() - 1;
+      pos = static_cast<size_t>(h) & new_mask;
+      while (slots_[pos].gen == gen_) {
+        pos = (pos + 1) & new_mask;
+      }
+    }
     auto const index = static_cast<uint32_t>(values.size());
     values.emplace_back(std::move(value));
     slots_[pos] = {h, index, gen_};
@@ -771,7 +791,7 @@ public:
   }
 
   /// @brief 指定値に対応するスロットをバックワードシフトで削除する
-  auto erase(std::string_view const value, std::vector<std::string> const& values) -> void {
+  auto erase(std::string_view const value, std::vector<std::string> const& values) noexcept -> void {
     if (slots_.empty()) {
       return;
     }
@@ -799,7 +819,7 @@ public:
   }
 
   /// @brief 世代番号を進めてインデックスを O(1) で論理クリアする
-  auto clear() -> void {
+  auto clear() noexcept -> void {
     ++gen_;
     if (gen_ == 0) {
       for (auto& slot : slots_) {
@@ -814,16 +834,6 @@ private:
   /// @brief 文字列のハッシュ値を計算する
   static auto hash_value(std::string_view const value) noexcept -> size_t {
     return std::hash<std::string_view>{}(value);
-  }
-
-  /// @brief 挿入前に容量を確保する
-  auto ensure_capacity() -> void {
-    if (slots_.empty()) {
-      slots_.assign(16, Slot{});
-    }
-    if ((count_ + 1) * 10 >= slots_.size() * 7) {
-      rehash(slots_.size() * 2);
-    }
   }
 
   /// @brief スロット表を指定サイズへ再構築する

@@ -121,14 +121,12 @@ inline constexpr auto append_base62(std::string& output, uint64_t value) -> void
     return;
   }
   auto buf = std::array<char, 12>{};
-  auto count = size_t{0};
+  auto pos = buf.size();
   while (value > 0) {
-    buf[count++] = BASE62_CHARS[value % 62];
+    buf[--pos] = BASE62_CHARS[value % 62];
     value /= 62;
   }
-  while (count > 0) {
-    output.push_back(buf[--count]);
-  }
+  output.append(buf.data() + pos, buf.size() - pos);
 }
 
 /**
