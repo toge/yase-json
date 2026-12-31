@@ -229,6 +229,24 @@ TEST_CASE("consteval decompress accepts runtime compress output", "[consteval_co
     (void)check_ct_decompress_runtime_output<R"([[],""])", "null">();
   }
 
+  SECTION("negative zero normalizes to zero like runtime decompress") {
+    for (auto const compressed : {
+           std::string_view{R"([["n|-0"],"0"])"},
+           std::string_view{R"([["n|-0.0"],"0"])"},
+         }) {
+      auto const runtime = yase_json::try_decompress(compressed);
+      REQUIRE(runtime);
+      REQUIRE(*runtime == "0");
+    }
+    constexpr auto int_zero = yase_json::FixedString{R"([["n|-0"],"0"])"};
+    constexpr auto int_zero_out = yase_json::ct::decompress<int_zero>();
+    REQUIRE(int_zero_out.sv() == "0");
+    constexpr auto decimal_zero = yase_json::FixedString{R"([["n|-0.0"],"0"])"};
+    constexpr auto decimal_zero_out = yase_json::ct::decompress<decimal_zero>();
+    REQUIRE(decimal_zero_out.sv() == "0");
+    (void)check_ct_decompress_runtime_output<R"([["n|-1.5"],"0"])", "-1.5">();
+  }
+
   SECTION("single string schema object") {
     constexpr auto compressed = yase_json::FixedString{R"([["k","v","o|0|1"],"2"])"};
     auto const runtime_decompressed = yase_json::try_decompress(compressed.sv());

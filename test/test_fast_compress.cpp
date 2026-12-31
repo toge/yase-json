@@ -197,6 +197,44 @@ TEST_CASE("FastCrusher の基本動作", "[fast_crush]") {
   }
 }
 
+TEST_CASE("FastCompressor 初回エラー後にスキーマキャッシュを残さない", "[fast_compress][regression]") {
+  yase_json::FastCompressor compressor;
+  auto deep = std::string{"{\"k\":"};
+  deep += std::string(520, '[');
+  deep += '0';
+  deep += std::string(520, ']');
+  deep += '}';
+
+  auto const failed = compressor.try_compress(deep);
+  REQUIRE_FALSE(failed);
+
+  auto const recovered = compressor.try_compress(R"({"k":1})");
+  REQUIRE(recovered);
+  REQUIRE_FALSE(compressor.last_schema_hit());
+  verify_json_equal(R"({"k":1})", *yase_json::try_decompress(*recovered));
+}
+
+TEST_CASE("FastCrusher warm_up 失敗時に既存辞書を保持する", "[fast_crush][regression]") {
+  yase_json::FastCrusher crusher;
+  auto const template_json = R"({"key_0":1.0,"key_1":"hello","key_2":"hello"})";
+  REQUIRE(crusher.warm_up(template_json));
+  auto const input = R"({"key_0":9.9,"key_1":"world"})";
+  auto const before = crusher.try_crush(input);
+  REQUIRE(before);
+
+  auto const with_delim = std::string{"a"} + char(0x01) + "b";
+  REQUIRE_FALSE(crusher.warm_up(with_delim));
+  auto const after_delim = crusher.try_crush(input);
+  REQUIRE(after_delim);
+  REQUIRE(*after_delim == *before);
+
+  auto const invalid = std::string{"\xC0\x80", 2};
+  REQUIRE_FALSE(crusher.warm_up(invalid));
+  auto const after_invalid = crusher.try_crush(input);
+  REQUIRE(after_invalid);
+  REQUIRE(*after_invalid == *before);
+}
+
 TEST_CASE("FastCrusher dictionary collision handling (Bug B regression)", "[fast_crush][regression]") {
   yase_json::FastCrusher crusher;
 

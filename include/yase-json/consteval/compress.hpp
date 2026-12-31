@@ -1231,13 +1231,13 @@ constexpr auto decode_compressed_number_into(std::string_view const encoded, std
 
   auto const first_dot = find_char(remaining, '.');
   auto number = std::string{};
-  if (negative) {
-    number.push_back('-');
-  }
   if (first_dot == std::string_view::npos) {
     auto integer = s_to_int_str(remaining);
     if (!integer) {
       consteval_compress_fail("yase-json: ct::decompress: invalid number");
+    }
+    if (negative && *integer != "0") {
+      number.push_back('-');
     }
     number += *integer;
   } else {
@@ -1251,9 +1251,15 @@ constexpr auto decode_compressed_number_into(std::string_view const encoded, std
     if (!fraction) {
       consteval_compress_fail("yase-json: ct::decompress: invalid number");
     }
-    number += *integer;
-    number.push_back('.');
-    number += reverse_string(*fraction);
+    auto const is_zero = *integer == "0" && *fraction == "0";
+    if (!is_zero) {
+      if (negative) {
+        number.push_back('-');
+      }
+      number += *integer;
+      number.push_back('.');
+      number += reverse_string(*fraction);
+    }
 
     if (second_dot != std::string_view::npos) {
       auto exponent_part = remainder.substr(second_dot + 1);
@@ -1265,11 +1271,19 @@ constexpr auto decode_compressed_number_into(std::string_view const encoded, std
       if (!exponent) {
         consteval_compress_fail("yase-json: ct::decompress: invalid number exponent");
       }
-      number.push_back('e');
-      if (exponent_negative) {
-        number.push_back('-');
+      if (!is_zero) {
+        number.push_back('e');
+        if (exponent_negative) {
+          number.push_back('-');
+        }
+        number += *exponent;
       }
-      number += *exponent;
+    }
+    if (is_zero) {
+      if (output != nullptr) {
+        output->push_back('0');
+      }
+      return;
     }
   }
 

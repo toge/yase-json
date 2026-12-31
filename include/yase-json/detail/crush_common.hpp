@@ -1081,14 +1081,16 @@ constexpr auto run_greedy_loop(std::u16string string, int64_t const max_len, OnR
   auto replace_pos = static_cast<int>(replacement_characters_utf16.size());
 
   // 置換で新たに出現する文字は replace_char のみ（候補部分文字列は辞書へ再追記される）
-  auto present = std::array<uint64_t, 1024>{};
+  auto present = std::array<uint64_t, 4>{};
   auto mark_present = [&](char16_t const c) noexcept {
     auto const v = static_cast<uint16_t>(c);
-    present[v >> 6] |= (uint64_t{1} << (v & 63));
+    if (v < 256) {
+      present[v >> 6] |= (uint64_t{1} << (v & 63));
+    }
   };
   auto is_present = [&](char16_t const c) noexcept -> bool {
     auto const v = static_cast<uint16_t>(c);
-    return (present[v >> 6] & (uint64_t{1} << (v & 63))) != 0;
+    return v < 256 && (present[v >> 6] & (uint64_t{1} << (v & 63))) != 0;
   };
   for (auto const c : string) {
     mark_present(c);

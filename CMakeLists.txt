@@ -12,12 +12,10 @@ if (PROJECT_IS_TOP_LEVEL)
     elseif (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         set(YASE_JSON_WARNING_FLAGS -Wall -Wextra -pedantic)
     endif()
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(CMAKE_CXX_EXTENSIONS OFF)
+    set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 endif()
-
-## other flag
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
-set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 find_package(glaze REQUIRED CONFIG)
 
@@ -51,9 +49,10 @@ install(EXPORT yase-json-targets
 
 include(CMakePackageConfigHelpers)
 write_basic_package_version_file(
-    "yase-json-config-version.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/yase-json-config-version.cmake"
     VERSION ${PROJECT_VERSION}
     COMPATIBILITY AnyNewerVersion
+    ARCH_INDEPENDENT
 )
 
 configure_package_config_file(

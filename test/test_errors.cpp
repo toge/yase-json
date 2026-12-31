@@ -258,6 +258,55 @@ TEST_CASE("decode counts bytes for array and object values", "[error][decompress
   REQUIRE(object_limit.error().message.find("byte limit") != std::string::npos);
 }
 
+TEST_CASE("streaming decompress counts escaped strings null and bool bytes", "[error][decompress]") {
+  auto run_decode = [](std::vector<std::string> const& values, std::string_view key, size_t const byte_count,
+                       bool const emit) {
+    auto ctx = yase_json::detail::StreamDecompressContext{
+      .values = values,
+      .schema_cache_slots = std::vector<size_t>(values.size(), 0),
+      .schemas = {},
+      .scratch = {},
+      .node_count = 0,
+      .byte_count = byte_count,
+    };
+    auto out = std::string{};
+    return yase_json::detail::decode_stream(ctx, key, 0, true, emit ? &out : nullptr);
+  };
+  auto const max = yase_json::detail::kMaxDecompressedBytes;
+
+  auto const escaped = std::vector<std::string>{"s|\n"};
+  REQUIRE_FALSE(run_decode(escaped, "0", max - 1, true));
+  REQUIRE_FALSE(run_decode(escaped, "0", max - 1, false));
+
+  auto const plain_escaped = std::vector<std::string>{"\n"};
+  REQUIRE_FALSE(run_decode(plain_escaped, "0", max - 1, true));
+  REQUIRE_FALSE(run_decode(plain_escaped, "0", max - 1, false));
+
+  auto const no_values = std::vector<std::string>{};
+  REQUIRE_FALSE(run_decode(no_values, "_", max - 3, true));
+
+  auto const bool_true = std::vector<std::string>{"b|T"};
+  REQUIRE_FALSE(run_decode(bool_true, "0", max - 3, true));
+
+  auto const bool_false = std::vector<std::string>{"b|F"};
+  REQUIRE_FALSE(run_decode(bool_false, "0", max - 4, true));
+
+  SECTION("escaped object key schema counts JSON escape expansion") {
+    auto const values = std::vector<std::string>{"s|\n"};
+    auto ctx = yase_json::detail::StreamDecompressContext{
+      .values = values,
+      .schema_cache_slots = std::vector<size_t>(values.size(), 0),
+      .schemas = {},
+      .scratch = {},
+      .node_count = 0,
+      .byte_count = max - 4,
+    };
+    auto const res = yase_json::detail::decode_schema_stream(ctx, "0");
+    REQUIRE_FALSE(res);
+    REQUIRE(res.error().message == "Decompression byte limit exceeded");
+  }
+}
+
 TEST_CASE("decode_special_number strict matching and JSON compatibility", "[error][decompress]") {
   SECTION("trailing garbage after special number prefix is rejected") {
     for (auto const* encoded : {

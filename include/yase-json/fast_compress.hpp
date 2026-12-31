@@ -148,9 +148,13 @@ inline auto FastCompressor::try_compress(std::string_view json_str) -> Result<st
     }
     cached_schema_key_ = memory_.get_schema(cached_keys_);
     schema_snapshot_size_ = memory_.values.size();
+    auto encoded = encode_object(object);
+    if (!encoded) {
+      reset();
+      return encoded;
+    }
     schema_cached_ = true;
-
-    return encode_object(object);
+    return encoded;
   }
 
   // 2回目以降: スナップショット以降の追加分のみ巻き戻して値部分をエンコード
@@ -267,10 +271,6 @@ private:
 // --- FastCrusher 実装 ---
 
 inline auto FastCrusher::warm_up(std::string_view template_json) -> Result<void> {
-  if (template_json.size() > detail::kMaxCrushInputSize) {
-    return detail::err("Crush input size limit exceeded");
-  }
-  reset();
   auto result = build_dictionary(template_json);
   if (!result) {
     return std::unexpected(std::move(result).error());
@@ -323,13 +323,13 @@ inline auto FastCrusher::build_dictionary(std::string_view template_json) -> Res
   auto string = std::move(*string_result);
   string = detail::json_crush_swap(string);
 
+  auto next_dictionary = std::vector<DictEntry>{};
   auto crushed = detail::run_greedy_loop(
     std::move(string), 50,
-    [this](std::u16string const& pattern, char16_t const replace_char) {
-      dictionary_.push_back({pattern, replace_char});
+    [&next_dictionary](std::u16string const& pattern, char16_t const replace_char) {
+      next_dictionary.push_back({pattern, replace_char});
     }
   );
-  dictionary_built_ = true;
 
   auto output = std::move(crushed.crushed);
   if (!crushed.split.empty()) {
@@ -337,7 +337,13 @@ inline auto FastCrusher::build_dictionary(std::string_view template_json) -> Res
     output += crushed.split;
   }
   output.push_back(u'_');
-  return detail::utf16_to_utf8(output);
+  auto utf8 = detail::utf16_to_utf8(output);
+  if (!utf8) {
+    return utf8;
+  }
+  dictionary_ = std::move(next_dictionary);
+  dictionary_built_ = true;
+  return utf8;
 }
 
 inline auto FastCrusher::apply_dictionary(std::u16string string) const -> detail::result<std::string> {
