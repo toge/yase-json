@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <functional>
 #include <limits>
@@ -707,12 +708,151 @@ inline auto encode_number(double const value) -> result<std::string> {
   return out;
 }
 
+/// @brief values 配列へのインデックス参照型フラットハッシュテーブル
+class FlatValueIndex {
+public:
+  /// @brief オープンアドレス法の 1 スロット
+  struct Slot {
+    size_t hash = 0;
+    uint32_t index = 0;
+    uint32_t gen = 0;
+  };
+
+  /// @brief 想定要素数に応じてテーブル容量を予約する
+  auto reserve(size_t const expected) -> void {
+    if (expected == 0) {
+      return;
+    }
+    auto capacity = size_t{16};
+    while (capacity * 7 < expected * 10) {
+      capacity <<= 1;
+    }
+    if (slots_.size() < capacity) {
+      rehash(capacity);
+    }
+  }
+
+  /// @brief 文字列ビューで検索し、未登録なら所有文字列を values へ追加する
+  auto find_or_insert_view(std::vector<std::string>& values, std::string_view const value) -> uint32_t {
+    ensure_capacity();
+    auto const h = hash_value(value);
+    auto const mask = slots_.size() - 1;
+    auto pos = static_cast<size_t>(h) & mask;
+    while (slots_[pos].gen == gen_) {
+      if (slots_[pos].hash == h && std::string_view{values[slots_[pos].index]} == value) {
+        return slots_[pos].index;
+      }
+      pos = (pos + 1) & mask;
+    }
+    auto const index = static_cast<uint32_t>(values.size());
+    values.emplace_back(value.data(), value.size());
+    slots_[pos] = {h, index, gen_};
+    ++count_;
+    return index;
+  }
+
+  /// @brief 所有済み文字列で検索し、未登録なら values へムーブして追加する
+  auto find_or_insert_owned(std::vector<std::string>& values, std::string&& value) -> uint32_t {
+    ensure_capacity();
+    auto const h = hash_value(value);
+    auto const mask = slots_.size() - 1;
+    auto pos = static_cast<size_t>(h) & mask;
+    while (slots_[pos].gen == gen_) {
+      if (slots_[pos].hash == h && std::string_view{values[slots_[pos].index]} == value) {
+        return slots_[pos].index;
+      }
+      pos = (pos + 1) & mask;
+    }
+    auto const index = static_cast<uint32_t>(values.size());
+    values.emplace_back(std::move(value));
+    slots_[pos] = {h, index, gen_};
+    ++count_;
+    return index;
+  }
+
+  /// @brief 指定値に対応するスロットをバックワードシフトで削除する
+  auto erase(std::string_view const value, std::vector<std::string> const& values) -> void {
+    if (slots_.empty()) {
+      return;
+    }
+    auto const h = hash_value(value);
+    auto const mask = slots_.size() - 1;
+    auto pos = static_cast<size_t>(h) & mask;
+    while (slots_[pos].gen == gen_) {
+      if (slots_[pos].hash == h && std::string_view{values[slots_[pos].index]} == value) {
+        auto hole = pos;
+        auto next = (pos + 1) & mask;
+        while (slots_[next].gen == gen_) {
+          auto const ideal = static_cast<size_t>(slots_[next].hash) & mask;
+          if (((hole - ideal) & mask) < ((next - ideal) & mask)) {
+            slots_[hole] = slots_[next];
+            hole = next;
+          }
+          next = (next + 1) & mask;
+        }
+        slots_[hole].gen = 0;
+        --count_;
+        return;
+      }
+      pos = (pos + 1) & mask;
+    }
+  }
+
+  /// @brief 世代番号を進めてインデックスを O(1) で論理クリアする
+  auto clear() -> void {
+    ++gen_;
+    if (gen_ == 0) {
+      for (auto& slot : slots_) {
+        slot.gen = 0;
+      }
+      gen_ = 1;
+    }
+    count_ = 0;
+  }
+
+private:
+  /// @brief 文字列のハッシュ値を計算する
+  static auto hash_value(std::string_view const value) noexcept -> size_t {
+    return std::hash<std::string_view>{}(value);
+  }
+
+  /// @brief 挿入前に容量を確保する
+  auto ensure_capacity() -> void {
+    if (slots_.empty()) {
+      slots_.assign(16, Slot{});
+    }
+    if ((count_ + 1) * 10 >= slots_.size() * 7) {
+      rehash(slots_.size() * 2);
+    }
+  }
+
+  /// @brief スロット表を指定サイズへ再構築する
+  auto rehash(size_t const new_size) -> void {
+    auto old = std::move(slots_);
+    slots_.assign(new_size, Slot{});
+    auto const mask = new_size - 1;
+    for (auto const& slot : old) {
+      if (slot.gen != gen_) {
+        continue;
+      }
+      auto pos = static_cast<size_t>(slot.hash) & mask;
+      while (slots_[pos].gen == gen_) {
+        pos = (pos + 1) & mask;
+      }
+      slots_[pos] = slot;
+    }
+  }
+
+  std::vector<Slot> slots_{};
+  uint32_t gen_ = 1;
+  size_t count_ = 0;
+};
+
 /// @brief 構造圧縮中の値テーブルとスキーマキャッシュを保持するコンテキスト
 struct CompressionMemory {
   /// @brief 圧縮後の各値文字列
   std::vector<std::string> values{};
-  std::unordered_map<std::string, std::string,
-                     string_hash, std::equal_to<>> value_cache{};
+  FlatValueIndex value_index{};
   std::unordered_map<std::string, std::string,
                      string_hash, std::equal_to<>> schema_cache{};
   std::string marker_prefix{};
@@ -723,33 +863,19 @@ struct CompressionMemory {
   auto reserve_for_input(size_t const input_bytes) -> void {
     auto const estimated_values = std::min<size_t>(input_bytes / 16 + 16, 65536);
     values.reserve(estimated_values);
-    value_cache.reserve(estimated_values);
+    value_index.reserve(estimated_values);
   }
 
-  /// @brief 文字列ビューで値キャッシュを検索し、未登録時のみ所有文字列を確保する
-  auto get_value_key_view(std::string_view const value) -> std::string_view {
-    if (auto const it = value_cache.find(value); it != value_cache.end()) {
-      return it->second;
-    }
-
-    auto key = to_base62(values.size());
-    values.emplace_back(value.data(), value.size());
-    auto [it, inserted] = value_cache.emplace(values.back(), std::move(key));
-    (void)inserted;
-    return it->second;
+  /// @brief 文字列ビューを値テーブルへ登録し、base62 キーを out へ直接追記する
+  auto append_value_key(std::string& out, std::string_view const value) -> void {
+    auto const index = value_index.find_or_insert_view(values, value);
+    append_base62(out, index);
   }
 
-  /// @brief 所有済み文字列で値キャッシュを検索し、未登録時はムーブ登録する
-  auto get_value_key_owned(std::string&& value) -> std::string_view {
-    if (auto const it = value_cache.find(std::string_view{value}); it != value_cache.end()) {
-      return it->second;
-    }
-
-    auto key = to_base62(values.size());
-    values.emplace_back(std::move(value));
-    auto [it, inserted] = value_cache.emplace(values.back(), std::move(key));
-    (void)inserted;
-    return it->second;
+  /// @brief 所有済み文字列を値テーブルへ登録し、base62 キーを out へ直接追記する
+  auto append_value_key_owned(std::string& out, std::string&& value) -> void {
+    auto const index = value_index.find_or_insert_owned(values, std::move(value));
+    append_base62(out, index);
   }
 
   /**
@@ -758,7 +884,10 @@ struct CompressionMemory {
    * @return 値テーブルのキー
    */
   auto get_value_key(std::string value) -> std::string {
-    return std::string{get_value_key_owned(std::move(value))};
+    auto const index = value_index.find_or_insert_owned(values, std::move(value));
+    auto key = std::string{};
+    append_base62(key, index);
+    return key;
   }
 
   /// @brief 予約接頭辞が必要な場合のみスクラッチへ "s|" を付与してビューを返す
@@ -794,14 +923,13 @@ struct CompressionMemory {
     for (auto const& [key, ignored] : object) {
       std::ignore = ignored;
       encoded.push_back('|');
-      auto const key_ref = get_value_key_view(encode_string_view(key));
-      encoded.append(key_ref.data(), key_ref.size());
+      append_value_key(encoded, encode_string_view(key));
     }
     if (encoded.size() == 1) {
       encoded.push_back('|');
     }
 
-    auto const schema_key = std::string{get_value_key_owned(std::move(encoded))};
+    auto const schema_key = get_value_key(std::move(encoded));
     auto [it, inserted] = schema_cache.emplace(std::move(signature), schema_key);
     (void)inserted;
     return it->second;
@@ -830,14 +958,13 @@ struct CompressionMemory {
     encoded.push_back('a');
     for (auto const& key : keys) {
       encoded.push_back('|');
-      auto const key_ref = get_value_key_view(encode_string_view(key));
-      encoded.append(key_ref.data(), key_ref.size());
+      append_value_key(encoded, encode_string_view(key));
     }
     if (encoded.size() == 1) {
       encoded.push_back('|');
     }
 
-    auto const schema_key = std::string{get_value_key_owned(std::move(encoded))};
+    auto const schema_key = get_value_key(std::move(encoded));
     schema_cache.emplace(std::move(signature), schema_key);
     return schema_key;
   }
@@ -858,8 +985,7 @@ struct CompressionMemory {
     if (value.is_object()) {
       auto const& object = value.get<glz::generic::object_t>();
       if (object.empty()) {
-        auto const key = get_value_key_view("o|");
-        out.append(key.data(), key.size());
+        append_value_key(out, "o|");
         return {};
       }
 
@@ -876,16 +1002,14 @@ struct CompressionMemory {
           return res;
         }
       }
-      auto const obj_key = get_value_key_owned(std::move(encoded));
-      out.append(obj_key.data(), obj_key.size());
+      append_value_key_owned(out, std::move(encoded));
       return {};
     }
 
     if (value.is_array()) {
       auto const& arr = value.get<glz::generic::array_t>();
       if (arr.empty()) {
-        auto const key = get_value_key_view("a|");
-        out.append(key.data(), key.size());
+        append_value_key(out, "a|");
         return {};
       }
       auto encoded = std::string{};
@@ -898,14 +1022,12 @@ struct CompressionMemory {
           return res;
         }
       }
-      auto const arr_key = get_value_key_owned(std::move(encoded));
-      out.append(arr_key.data(), arr_key.size());
+      append_value_key_owned(out, std::move(encoded));
       return {};
     }
 
     if (value.is_boolean()) {
-      auto const key = get_value_key_view(value.get<bool>() ? "b|T" : "b|F");
-      out.append(key.data(), key.size());
+      append_value_key(out, value.get<bool>() ? "b|T" : "b|F");
       return {};
     }
 
@@ -915,8 +1037,7 @@ struct CompressionMemory {
         return err("Non-finite numbers are not supported in JSON");
       }
       if (num == 0.0) {
-        auto const key = get_value_key_view("n|0");
-        out.append(key.data(), key.size());
+        append_value_key(out, "n|0");
         return {};
       }
       if (num >= -kMaxSafeDoubleInteger && num <= kMaxSafeDoubleInteger) {
@@ -926,8 +1047,7 @@ struct CompressionMemory {
         if (static_cast<double>(int_val) == abs_val) {
           auto buf = std::array<char, 24>{};
           auto const len = format_safe_integer_encoded(int_val, negative, buf.data());
-          auto const key = get_value_key_view(std::string_view{buf.data(), len});
-          out.append(key.data(), key.size());
+          append_value_key(out, std::string_view{buf.data(), len});
           return {};
         }
       }
@@ -935,8 +1055,7 @@ struct CompressionMemory {
       if (!encoded_number) {
         return std::unexpected(std::move(encoded_number).error());
       }
-      auto const key = get_value_key_owned(std::move(*encoded_number));
-      out.append(key.data(), key.size());
+      append_value_key_owned(out, std::move(*encoded_number));
       return {};
     }
 
@@ -944,12 +1063,10 @@ struct CompressionMemory {
       auto const& string_value = value.get<std::string>();
       if (!marker_prefix.empty() && string_value.size() > marker_prefix.size() &&
           string_value.compare(0, marker_prefix.size(), marker_prefix) == 0) {
-        auto const key = get_value_key_view(std::string_view{string_value}.substr(marker_prefix.size()));
-        out.append(key.data(), key.size());
+        append_value_key(out, std::string_view{string_value}.substr(marker_prefix.size()));
         return {};
       }
-      auto const key = get_value_key_view(encode_string_view(string_value));
-      out.append(key.data(), key.size());
+      append_value_key(out, encode_string_view(string_value));
       return {};
     }
 
