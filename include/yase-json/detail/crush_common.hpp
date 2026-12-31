@@ -57,6 +57,7 @@ struct OrderedCandidate {
   std::u16string value;
   int64_t count = 0;
   int64_t encoded_length = 0;
+  uint64_t hash = 0;
 };
 
 /**
@@ -486,18 +487,39 @@ inline constexpr auto json_crush_swap_reverse_limited = [](std::u16string input,
 /// @brief 文字列の部分文字列ハッシュ計算器
 class RollingHash {
 public:
+  /// @brief 空のハッシュ計算器を生成する
+  constexpr RollingHash() noexcept = default;
+
   /**
    * @brief 対象文字列のローリングハッシュ表を構築する
    * @param input 対象の UTF-16 文字列
    */
-  explicit constexpr RollingHash(std::u16string_view const input) {
-    prefix_.resize(input.size() + 1);
-    powers_.resize(input.size() + 1);
+  explicit constexpr RollingHash(std::u16string_view const input) { reset(input); }
+
+  /**
+   * @brief 対象文字列のローリングハッシュ表を再構築する
+   * @param input 対象の UTF-16 文字列
+   */
+  constexpr auto reset(std::u16string_view const input) -> void {
+    auto const needed = input.size() + 1;
+    if (powers_.size() < needed) {
+      auto const old_size = powers_.size();
+      powers_.resize(needed);
+      if (old_size == 0) {
+        powers_[0] = 1;
+        for (size_t i = 1; i < needed; ++i) {
+          powers_[i] = powers_[i - 1] * kBase;
+        }
+      } else {
+        for (size_t i = old_size; i < needed; ++i) {
+          powers_[i] = powers_[i - 1] * kBase;
+        }
+      }
+    }
+    prefix_.resize(needed);
     prefix_[0] = 0;
-    powers_[0] = 1;
     for (size_t i = 0; i < input.size(); ++i) {
       prefix_[i + 1] = prefix_[i] * kBase + code_unit(input[i]);
-      powers_[i + 1] = powers_[i] * kBase;
     }
   }
   /**
@@ -708,20 +730,39 @@ public:
     uint64_t hash = 0;
     /// @brief 候補プール内のインデックス
     size_t index = 0;
-    /// @brief スロットが使用中かどうか
-    bool occupied = false;
+    /// @brief スロットが有効な世代番号
+    uint32_t gen = 0;
   };
+
+  /// @brief 空の集合を生成する
+  constexpr CandidateIndexSet() noexcept = default;
 
   /**
    * @brief 想定要素数に合わせた容量で集合を初期化する
    * @param expected_count 登録見込みの要素数
    */
-  explicit constexpr CandidateIndexSet(size_t const expected_count) {
+  explicit constexpr CandidateIndexSet(size_t const expected_count) { reset(expected_count); }
+
+  /**
+   * @brief 既存容量を再利用して集合を論理クリアする
+   * @param expected_count 登録見込みの要素数
+   */
+  constexpr auto reset(size_t const expected_count) -> void {
     auto capacity = size_t{16};
     while (capacity < expected_count * 2) {
       capacity <<= 1;
     }
-    slots_.resize(capacity);
+    if (slots_.size() < capacity) {
+      slots_.resize(capacity);
+    }
+    ++gen_;
+    if (gen_ == 0) {
+      for (auto& slot : slots_) {
+        slot.gen = 0;
+      }
+      gen_ = 1;
+    }
+    count_ = 0;
   }
 
   /// @brief 未登録なら index を登録して true、既存なら false を返す
@@ -729,17 +770,17 @@ public:
                                           std::vector<OrderedCandidate> const& pool,
                                           size_t const index) -> bool {
     if ((count_ + 1) * 2 > slots_.size()) {
-      rehash(slots_.size() * 2);
+      rehash(slots_.empty() ? 16 : slots_.size() * 2);
     }
     auto const mask = slots_.size() - 1;
     auto pos = static_cast<size_t>(h) & mask;
-    while (slots_[pos].occupied) {
+    while (slots_[pos].gen == gen_) {
       if (slots_[pos].hash == h && pool[slots_[pos].index].value == key) {
         return false;
       }
       pos = (pos + 1) & mask;
     }
-    slots_[pos] = {h, index, true};
+    slots_[pos] = {h, index, gen_};
     ++count_;
     return true;
   }
@@ -754,11 +795,11 @@ private:
     slots_.assign(new_size, Slot{});
     auto const mask = new_size - 1;
     for (auto const& slot : old) {
-      if (!slot.occupied) {
+      if (slot.gen != gen_) {
         continue;
       }
       auto pos = static_cast<size_t>(slot.hash) & mask;
-      while (slots_[pos].occupied) {
+      while (slots_[pos].gen == gen_) {
         pos = (pos + 1) & mask;
       }
       slots_[pos] = slot;
@@ -766,6 +807,7 @@ private:
   }
 
   std::vector<Slot> slots_;
+  uint32_t gen_ = 1;
   size_t count_ = 0;
 };
 
@@ -783,19 +825,30 @@ private:
     return candidates;
   }
 
-  /// @brief 部分文字列ハッシュと出現位置の組
-  struct HashPos {
-    uint64_t hash;
-    size_t pos;
+  /// @brief ハッシュグルーピング用のオープンアドレススロット
+  struct GroupSlot {
+    uint64_t hash = 0;
+    uint32_t gen = 0;
+    uint32_t group_idx = 0;
   };
-  /// @brief 列挙した候補と初出位置・長さの組
-  struct FoundCandidate {
-    OrderedCandidate candidate;
-    size_t first_pos;
-    size_t len;
+  /// @brief 同一部分文字列の出現位置を連結リストで保持するグループ
+  struct Group {
+    size_t first_pos = 0;
+    size_t head = 0;
+    size_t tail = 0;
+    size_t count = 0;
+    uint64_t hash = 0;
+  };
+  /// @brief 列挙した候補のメタデータ（文字列構築は最後にまとめて行う）
+  struct FoundMeta {
+    size_t first_pos = 0;
+    size_t len = 0;
+    uint64_t hash = 0;
+    int64_t count = 0;
+    int64_t encoded_length = 0;
   };
 
-  RollingHash const hasher{string};
+  auto hasher = RollingHash{string};
   auto const max_length = static_cast<size_t>(max_len);
 
   // 先頭が下位サロゲートの位置はどの長さでも孤立サロゲートになるため最初から除外
@@ -807,149 +860,183 @@ private:
     }
   }
 
-  auto entries = std::vector<HashPos>{};
+  auto table_capacity = size_t{16};
+  while (table_capacity < active_positions.size() * 2) {
+    table_capacity <<= 1;
+  }
+  auto group_slots = std::vector<GroupSlot>(table_capacity);
+  auto table_gen = uint32_t{0};
+  auto groups = std::vector<Group>{};
+  groups.reserve(active_positions.size());
+  auto const kNone = std::numeric_limits<size_t>::max();
+  auto next_in_group = std::vector<size_t>(size, kNone);
+  auto active_mark = std::vector<uint32_t>(size, 0);
+  auto mark_gen = uint32_t{0};
   auto next_active = std::vector<size_t>{};
-  auto found = std::vector<FoundCandidate>{};
+  auto found = std::vector<FoundMeta>{};
 
   for (size_t len = 2; len < max_length && len <= size; ++len) {
     if (active_positions.size() < 2) {
       break;
     }
-    entries.clear();
-    entries.reserve(active_positions.size());
+
+    ++table_gen;
+    if (table_gen == 0) {
+      for (auto& slot : group_slots) {
+        slot.gen = 0;
+      }
+      table_gen = 1;
+    }
+    groups.clear();
+    auto const table_mask = group_slots.size() - 1;
+    auto valid_count = size_t{0};
+
     for (auto const pos : active_positions) {
-      if (pos + len <= size) {
-        entries.push_back({hasher.slice(pos, len), pos});
+      if (pos + len > size) {
+        continue;
+      }
+      ++valid_count;
+      auto const h = hasher.slice(pos, len);
+      auto slot_pos = static_cast<size_t>(h) & table_mask;
+      auto matched = false;
+      while (group_slots[slot_pos].gen == table_gen) {
+        auto const gi = static_cast<size_t>(group_slots[slot_pos].group_idx);
+        if (group_slots[slot_pos].hash == h &&
+            string.substr(groups[gi].first_pos, len) == string.substr(pos, len)) {
+          next_in_group[groups[gi].tail] = pos;
+          next_in_group[pos] = kNone;
+          groups[gi].tail = pos;
+          ++groups[gi].count;
+          matched = true;
+          break;
+        }
+        slot_pos = (slot_pos + 1) & table_mask;
+      }
+      if (!matched) {
+        auto const gi = static_cast<uint32_t>(groups.size());
+        groups.push_back({pos, pos, pos, 1, h});
+        next_in_group[pos] = kNone;
+        group_slots[slot_pos] = {h, table_gen, gi};
       }
     }
-    if (entries.size() < 2) {
+    if (valid_count < 2) {
       break;
     }
 
-    std::sort(entries.begin(), entries.end(), [](HashPos const& a, HashPos const& b) noexcept {
-      if (a.hash != b.hash) {
-        return a.hash < b.hash;
-      }
-      return a.pos < b.pos;
-    });
-
-    next_active.clear();
     auto const can_extend = (len + 1 < max_length) && (len + 1 <= size);
-
-    for (size_t gi = 0; gi < entries.size();) {
-      auto const hash = entries[gi].hash;
-      auto group_end = gi + 1;
-      while (group_end < entries.size() && entries[group_end].hash == hash) {
-        ++group_end;
+    if (can_extend) {
+      ++mark_gen;
+      if (mark_gen == 0) {
+        for (auto& mark : active_mark) {
+          mark = 0;
+        }
+        mark_gen = 1;
       }
-      if (group_end - gi <= 1) {
-        gi = group_end;
+    }
+
+    for (auto const& group : groups) {
+      if (group.count <= 1) {
         continue;
       }
-
-      // 高速パス: ハッシュ衝突がなければ追加アロケーションなしで直接カウント
-      auto const first_sub = string.substr(entries[gi].pos, len);
-      auto all_equal = true;
-      for (size_t k = gi + 1; k < group_end; ++k) {
-        if (string.substr(entries[k].pos, len) != first_sub) {
-          all_equal = false;
-          break;
+      auto count = int64_t{0};
+      auto next_allowed = size_t{0};
+      auto first = true;
+      for (auto pos = group.head; pos != kNone; pos = next_in_group[pos]) {
+        if (first || pos >= next_allowed) {
+          ++count;
+          next_allowed = pos + len;
+          first = false;
         }
       }
-
-      if (all_equal) {
-        auto count = int64_t{0};
-        auto next_allowed = size_t{0};
-        for (size_t k = gi; k < group_end; ++k) {
-          auto const pos = entries[k].pos;
-          if (count == 0 || pos >= next_allowed) {
-            ++count;
-            next_allowed = pos + len;
-          }
-        }
-        if (count > 1) {
-          if (can_extend) {
-            for (size_t k = gi; k < group_end; ++k) {
-              if (entries[k].pos + len + 1 <= size) {
-                next_active.push_back(entries[k].pos);
-              }
-            }
-          }
-          if (!has_unmatched_surrogate(first_sub)) {
-            found.push_back({OrderedCandidate{to_basic_string(first_sub), count, encoded_uri_length(first_sub)},
-                             entries[gi].pos, len});
-          }
-        }
-      } else {
-        /// @brief ハッシュ衝突を実際の部分文字列で分類したグループ
-        struct SubGroup {
-          std::u16string_view sub;
-          std::vector<size_t> positions;
-        };
-        auto subgroups = std::vector<SubGroup>{};
-        for (size_t k = gi; k < group_end; ++k) {
-          auto const pos = entries[k].pos;
-          auto const sub = string.substr(pos, len);
-          auto matched = false;
-          for (auto& group : subgroups) {
-            if (group.sub == sub) {
-              group.positions.push_back(pos);
-              matched = true;
-              break;
-            }
-          }
-          if (!matched) {
-            subgroups.push_back({sub, {pos}});
-          }
-        }
-        for (auto const& group : subgroups) {
-          if (group.positions.size() <= 1) {
-            continue;
-          }
-          auto const count = greedy_non_overlapping_count(group.positions, len);
-          if (count > 1) {
-            if (can_extend) {
-              for (auto const pos : group.positions) {
-                if (pos + len + 1 <= size) {
-                  next_active.push_back(pos);
-                }
-              }
-            }
-            if (!has_unmatched_surrogate(group.sub)) {
-              found.push_back({OrderedCandidate{to_basic_string(group.sub), count, encoded_uri_length(group.sub)},
-                               group.positions[0], len});
-            }
+      if (count <= 1) {
+        continue;
+      }
+      if (can_extend) {
+        for (auto pos = group.head; pos != kNone; pos = next_in_group[pos]) {
+          if (pos + len + 1 <= size) {
+            active_mark[pos] = mark_gen;
           }
         }
       }
-
-      gi = group_end;
+      auto const sub = string.substr(group.first_pos, len);
+      if (!has_unmatched_surrogate(sub)) {
+        found.push_back({group.first_pos, len, group.hash, count, encoded_uri_length(sub)});
+      }
     }
 
-    std::swap(active_positions, next_active);
+    if (can_extend) {
+      next_active.clear();
+      next_active.reserve(active_positions.size());
+      for (auto const pos : active_positions) {
+        if (active_mark[pos] == mark_gen) {
+          next_active.push_back(pos);
+        }
+      }
+      std::swap(active_positions, next_active);
+    }
   }
 
-  std::sort(found.begin(), found.end(), [](FoundCandidate const& a, FoundCandidate const& b) noexcept {
-    if (a.first_pos != b.first_pos) {
-      return a.first_pos < b.first_pos;
-    }
-    return a.len < b.len;
-  });
+  if (found.empty()) {
+    return candidates;
+  }
 
-  candidates.reserve(found.size());
-  for (auto& entry : found) {
-    candidates.push_back(std::move(entry.candidate));
+  // first_pos 昇順・同一位置では len 昇順を保つ安定計数ソート
+  auto counts = std::vector<size_t>(size + 1, 0);
+  for (auto const& entry : found) {
+    ++counts[entry.first_pos + 1];
+  }
+  for (size_t i = 1; i <= size; ++i) {
+    counts[i] += counts[i - 1];
+  }
+  auto ordered = std::vector<FoundMeta>(found.size());
+  for (auto const& entry : found) {
+    ordered[counts[entry.first_pos]++] = entry;
+  }
+
+  candidates.reserve(ordered.size());
+  for (auto const& entry : ordered) {
+    auto const sub = string.substr(entry.first_pos, entry.len);
+    candidates.push_back(
+      {to_basic_string(sub), entry.count, entry.encoded_length, entry.hash});
   }
   return candidates;
 }
+
+/// @brief count_candidates() の作業領域（ループ間で再利用する）
+struct CountCandidatesWorkspace {
+  /// @brief 候補のハッシュと出現回数を保持するスロット
+  struct Slot {
+    uint64_t hash = 0;
+    size_t len = 0;
+    size_t cand_idx = 0;
+    int64_t count = 0;
+    size_t next_allowed = 0;
+    uint32_t gen = 0;
+  };
+
+  std::vector<Slot> slots{};
+  std::vector<std::vector<size_t>> by_len{};
+  std::vector<size_t> lengths{};
+  RollingHash hasher{};
+  uint32_t gen = 0;
+
+  /// @brief 前回使用した長さ別バケットを空にする
+  constexpr auto clear_lengths() -> void {
+    for (auto const len : lengths) {
+      by_len[len].clear();
+    }
+    lengths.clear();
+  }
+};
 
 /**
  * @brief 候補の非重複出現回数を再計算し、1 回以下の候補を除去する
  * @param string 現在の文字列
  * @param candidates 更新対象の候補一覧
+ * @param workspace ループ間で再利用する作業領域
  */
-constexpr auto count_candidates(std::u16string_view const string,
-                                std::vector<OrderedCandidate>& candidates) -> void {
+constexpr auto count_candidates(std::u16string_view const string, std::vector<OrderedCandidate>& candidates,
+                                CountCandidatesWorkspace& workspace) -> void {
   if (candidates.empty()) {
     return;
   }
@@ -979,7 +1066,7 @@ constexpr auto count_candidates(std::u16string_view const string,
     return;
   }
 
-  // 候補数が多い場合は RollingHash + ハッシュテーブルで O(L * distinct_lengths + C) へ削減
+  // 候補数が多い場合は RollingHash + 長さ別バケットで O(L * distinct_lengths + C) へ削減
   auto max_cand_len = size_t{0};
   for (auto const& c : candidates) {
     if (c.value.size() > max_cand_len) {
@@ -987,70 +1074,113 @@ constexpr auto count_candidates(std::u16string_view const string,
     }
   }
   auto const scan_max_len = std::min(max_cand_len, string.size());
-  auto len_present = std::vector<bool>(scan_max_len + 1, false);
 
-  /// @brief 候補のハッシュと出現回数を保持するスロット
-  struct Slot {
-    uint64_t hash = 0;
-    size_t len = 0;
-    size_t cand_idx = 0;
-    int64_t count = 0;
-    size_t next_allowed = 0;
-    bool occupied = false;
-  };
-
-  auto capacity = size_t{16};
-  while (capacity < candidates.size() * 2) {
-    capacity <<= 1;
+  workspace.clear_lengths();
+  if (workspace.by_len.size() < scan_max_len + 1) {
+    workspace.by_len.resize(scan_max_len + 1);
   }
-  auto slots = std::vector<Slot>(capacity);
-  auto const mask = capacity - 1;
-  auto mix_key = [](uint64_t const h, size_t const len) noexcept -> size_t {
-    return static_cast<size_t>(h ^ (static_cast<uint64_t>(len) * uint64_t{0x9e3779b97f4a7c15ull}));
-  };
-
   for (size_t i = 0; i < candidates.size(); ++i) {
-    auto const len = candidates[i].value.size();
-    candidates[i].count = 0;
+    auto& candidate = candidates[i];
+    candidate.count = 0;
+    auto const len = candidate.value.size();
     if (len < 2 || len > scan_max_len) {
       continue;
     }
-    len_present[len] = true;
-    auto const h = RollingHash::hash(candidates[i].value);
-    auto slot_pos = mix_key(h, len) & mask;
-    while (slots[slot_pos].occupied) {
-      slot_pos = (slot_pos + 1) & mask;
+    if (workspace.by_len[len].empty()) {
+      workspace.lengths.push_back(len);
     }
-    slots[slot_pos] = {h, len, i, 0, 0, true};
+    workspace.by_len[len].push_back(i);
   }
 
-  RollingHash const hasher{string};
-  for (size_t len = 2; len <= scan_max_len; ++len) {
-    if (!len_present[len]) {
+  auto big_count = size_t{0};
+  for (auto const len : workspace.lengths) {
+    auto const count = workspace.by_len[len].size();
+    if (count > 4) {
+      big_count += count;
+    }
+  }
+
+  auto active_capacity = size_t{0};
+  auto mask = size_t{0};
+  if (big_count > 0) {
+    auto capacity = size_t{16};
+    while (capacity < big_count * 2) {
+      capacity <<= 1;
+    }
+    if (workspace.slots.size() < capacity) {
+      workspace.slots.resize(capacity);
+    }
+    ++workspace.gen;
+    if (workspace.gen == 0) {
+      for (auto& slot : workspace.slots) {
+        slot.gen = 0;
+      }
+      workspace.gen = 1;
+    }
+    active_capacity = capacity;
+    mask = active_capacity - 1;
+  }
+  auto const mix_key = [](uint64_t const h, size_t const len) noexcept -> size_t {
+    return static_cast<size_t>(h ^ (static_cast<uint64_t>(len) * uint64_t{0x9e3779b97f4a7c15ull}));
+  };
+
+  for (auto const len : workspace.lengths) {
+    auto const& indices = workspace.by_len[len];
+    if (indices.size() <= 4) {
+      // 少数候補はハッシュテーブルとローリング走査を省き find で直接数える
+      for (auto const idx : indices) {
+        auto& candidate = candidates[idx];
+        auto count = int64_t{0};
+        auto pos = size_t{0};
+        auto const pattern = std::u16string_view{candidate.value};
+        while ((pos = string.find(pattern, pos)) != std::u16string_view::npos) {
+          ++count;
+          pos += len;
+        }
+        candidate.count = count;
+      }
       continue;
     }
-    auto const limit = string.size() - len;
-    for (size_t pos = 0; pos <= limit; ++pos) {
-      auto const h = hasher.slice(pos, len);
+    for (auto const idx : indices) {
+      auto const h = candidates[idx].hash;
       auto slot_pos = mix_key(h, len) & mask;
-      while (slots[slot_pos].occupied) {
-        auto& slot = slots[slot_pos];
-        if (slot.hash == h && slot.len == len &&
-            string.substr(pos, len) == candidates[slot.cand_idx].value) {
-          if (slot.count == 0 || pos >= slot.next_allowed) {
-            ++slot.count;
-            slot.next_allowed = pos + len;
-          }
-          break;
-        }
+      while (workspace.slots[slot_pos].gen == workspace.gen) {
         slot_pos = (slot_pos + 1) & mask;
       }
+      workspace.slots[slot_pos] = {h, len, idx, 0, 0, workspace.gen};
     }
   }
 
-  for (auto const& slot : slots) {
-    if (slot.occupied) {
-      candidates[slot.cand_idx].count = slot.count;
+  if (big_count > 0) {
+    workspace.hasher.reset(string);
+    for (auto const len : workspace.lengths) {
+      if (workspace.by_len[len].size() <= 4) {
+        continue;
+      }
+      auto const limit = string.size() - len;
+      for (size_t pos = 0; pos <= limit; ++pos) {
+        auto const h = workspace.hasher.slice(pos, len);
+        auto slot_pos = mix_key(h, len) & mask;
+        while (workspace.slots[slot_pos].gen == workspace.gen) {
+          auto& slot = workspace.slots[slot_pos];
+          if (slot.hash == h && slot.len == len &&
+              string.substr(pos, len) == candidates[slot.cand_idx].value) {
+            if (slot.count == 0 || pos >= slot.next_allowed) {
+              ++slot.count;
+              slot.next_allowed = pos + len;
+            }
+            break;
+          }
+          slot_pos = (slot_pos + 1) & mask;
+        }
+      }
+    }
+
+    for (size_t i = 0; i < active_capacity; ++i) {
+      auto const& slot = workspace.slots[i];
+      if (slot.gen == workspace.gen) {
+        candidates[slot.cand_idx].count = slot.count;
+      }
     }
   }
 
@@ -1098,6 +1228,8 @@ constexpr auto run_greedy_loop(std::u16string string, int64_t const max_len, OnR
 
   auto const delim_len = encoded_uri_length(std::u16string_view{&JSON_CRUSH_DELIMITER, 1});
   auto next_candidates = std::vector<OrderedCandidate>{};
+  auto seen = CandidateIndexSet{};
+  auto count_workspace = CountCandidatesWorkspace{};
 
   while (true) {
     auto replace_char = char16_t{0};
@@ -1152,15 +1284,15 @@ constexpr auto run_greedy_loop(std::u16string string, int64_t const max_len, OnR
 
     next_candidates.clear();
     next_candidates.reserve(candidates.size());
-    auto seen = CandidateIndexSet{candidates.size()};
+    seen.reset(candidates.size());
     for (auto& candidate : candidates) {
       if (candidate.value.find(best_sub) == std::u16string::npos) {
         if (candidate.value.size() < 2) {
           continue;
         }
-        auto const h = RollingHash::hash(candidate.value);
-        if (seen.try_insert(candidate.value, h, next_candidates, next_candidates.size())) {
-          next_candidates.push_back({std::move(candidate.value), 0, candidate.encoded_length});
+        if (seen.try_insert(candidate.value, candidate.hash, next_candidates, next_candidates.size())) {
+          next_candidates.push_back(
+            {std::move(candidate.value), 0, candidate.encoded_length, candidate.hash});
         }
       } else {
         auto rewritten = replace_all_with_char<char16_t>(candidate.value, best_sub, replace_char);
@@ -1170,12 +1302,12 @@ constexpr auto run_greedy_loop(std::u16string string, int64_t const max_len, OnR
         auto const h = RollingHash::hash(rewritten);
         if (seen.try_insert(rewritten, h, next_candidates, next_candidates.size())) {
           auto const encoded_length = encoded_uri_length(rewritten);
-          next_candidates.push_back({std::move(rewritten), 0, encoded_length});
+          next_candidates.push_back({std::move(rewritten), 0, encoded_length, h});
         }
       }
     }
     std::swap(candidates, next_candidates);
-    count_candidates(string, candidates);
+    count_candidates(string, candidates, count_workspace);
   }
   std::ranges::reverse(split_string);
   return {std::move(string), std::move(split_string)};
