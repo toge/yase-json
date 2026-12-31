@@ -291,6 +291,21 @@ TEST_CASE("streaming decompress counts escaped strings null and bool bytes", "[e
   auto const bool_false = std::vector<std::string>{"b|F"};
   REQUIRE_FALSE(run_decode(bool_false, "0", max - 4, true));
 
+  SECTION("escaped string precheck rejects before writing scratch") {
+    auto const values = std::vector<std::string>{};
+    auto ctx = yase_json::detail::StreamDecompressContext{
+      .values = values,
+      .schema_cache_slots = {},
+      .schemas = {},
+      .scratch = "sentinel",
+      .node_count = 0,
+      .byte_count = max,
+    };
+    auto const res = yase_json::detail::append_json_string_stream(ctx, "\n", nullptr);
+    REQUIRE_FALSE(res);
+    REQUIRE(ctx.scratch == "sentinel");
+  }
+
   SECTION("escaped object key schema counts JSON escape expansion") {
     auto const values = std::vector<std::string>{"s|\n"};
     auto ctx = yase_json::detail::StreamDecompressContext{

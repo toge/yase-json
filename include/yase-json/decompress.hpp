@@ -598,6 +598,11 @@ inline auto append_json_string_stream(StreamDecompressContext& ctx, std::string_
     }
     return {};
   }
+  auto const remaining =
+    ctx.byte_count > kMaxDecompressedBytes ? size_t{0} : kMaxDecompressedBytes - ctx.byte_count;
+  if (remaining < 3 || sv.size() > remaining - 3) {
+    return err("Decompression byte limit exceeded");
+  }
   ctx.scratch.clear();
   (void)glz::write_json(sv, ctx.scratch);
   if (auto added = add_stream_bytes(ctx, ctx.scratch.size()); !added) {
